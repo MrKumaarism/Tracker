@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-04T01:30:18.825Z",
+  "updatedAt": "2026-12-05T08:29:08.068Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
@@ -61,7 +61,7 @@
     "chennai": {
       "name": "Chennai",
       "state": "Tamil Nadu",
-      "petrol": 107.76,
+      "petrol": 107.74,
       "cng": 101.5,
       "diesel": 99.55
     },
