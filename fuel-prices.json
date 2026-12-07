@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-06T08:13:51.458Z",
+  "updatedAt": "2026-12-07T08:59:04.348Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
@@ -97,7 +97,7 @@
       "name": "Chandigarh",
       "state": "Punjab / Haryana",
       "petrol": 101.54,
-      "cng": 99,
+      "cng": 101,
       "diesel": 89.47
     }
   }
