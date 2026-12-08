@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-07T08:59:04.348Z",
+  "updatedAt": "2026-12-08T11:18:12.349Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
@@ -47,9 +47,9 @@
     "bangalore": {
       "name": "Bengaluru",
       "state": "Karnataka",
-      "petrol": 111.68,
+      "petrol": 110.82,
       "cng": 99,
-      "diesel": 99.56
+      "diesel": 98.77
     },
     "hyderabad": {
       "name": "Hyderabad",
@@ -61,7 +61,7 @@
     "chennai": {
       "name": "Chennai",
       "state": "Tamil Nadu",
-      "petrol": 107.74,
+      "petrol": 107.76,
       "cng": 101.5,
       "diesel": 99.55
     },
