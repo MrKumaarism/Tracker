@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-15T19:51:44.201Z",
+  "updatedAt": "2026-12-16T11:56:28.996Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
@@ -26,9 +26,9 @@
     "ghaziabad": {
       "name": "Ghaziabad",
       "state": "Uttar Pradesh",
-      "petrol": 101.88,
+      "petrol": 101.8,
       "cng": 97.59,
-      "diesel": 95.36
+      "diesel": 95.29
     },
     "faridabad": {
       "name": "Faridabad",
