@@ -1,12 +1,12 @@
 {
-  "updatedAt": "2026-12-20T05:40:46.495Z",
+  "updatedAt": "2026-12-21T06:22:56.703Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
       "name": "Noida",
       "state": "Uttar Pradesh",
       "petrol": 101.96,
-      "cng": 97.59,
+      "cng": 98.59,
       "diesel": 95.44
     },
     "delhi": {
@@ -20,14 +20,14 @@
       "name": "Gurugram",
       "state": "Haryana",
       "petrol": 102.97,
-      "cng": 94.01,
+      "cng": 95.01,
       "diesel": 95.64
     },
     "ghaziabad": {
       "name": "Ghaziabad",
       "state": "Uttar Pradesh",
       "petrol": 101.88,
-      "cng": 97.59,
+      "cng": 98.59,
       "diesel": 95.36
     },
     "faridabad": {
