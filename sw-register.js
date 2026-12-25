@@ -14,6 +14,21 @@
         stops mixing old HTML with new assets.
    ═══════════════════════════════════════════════════════ */
 (() => {
+    // If part of an update did not download, the app never starts and the page
+    // shows 0 entries. Say that nothing is lost, and try again when it can work.
+    window.addEventListener('error', (event) => {
+        if (event.target?.type !== 'module' || document.getElementById('load-failed')) return;
+        const notice = document.createElement('button');
+        notice.id = 'load-failed';
+        notice.type = 'button';
+        notice.className = 'offline-badge is-visible';
+        notice.style.cssText = 'white-space:normal;width:max-content;max-width:90vw';
+        notice.textContent = 'App did not finish loading. Your entries are safe. Tap to retry';
+        notice.addEventListener('click', () => window.location.reload());
+        document.body.appendChild(notice);
+        window.addEventListener('online', () => window.location.reload(), { once: true });
+    }, true);
+
     if (!('serviceWorker' in navigator)) return;
 
     let reloading = false;

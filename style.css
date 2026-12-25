@@ -440,6 +440,8 @@ button:focus-visible, a:focus-visible {
 
 .offline-badge.is-visible {
     display: flex;
+    pointer-events: auto;
+    cursor: pointer;
     opacity: 1;
     transform: translate(-50%, 0);
 }

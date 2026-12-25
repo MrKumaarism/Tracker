@@ -11,7 +11,8 @@ const FILE_PATH = path.join(__dirname, '..', 'fuel-prices.json');
 
 const CITY_SLUGS = {
     noida: { slug: 'noida', name: 'Noida', state: 'Uttar Pradesh' },
-    delhi: { slug: 'delhi', name: 'Delhi', state: 'Delhi' },
+    // The site has no 'delhi' page: that address redirects to national prices.
+    delhi: { slug: 'new-delhi', name: 'Delhi', state: 'Delhi' },
     gurgaon: { slug: 'gurgaon', name: 'Gurugram', state: 'Haryana' },
     ghaziabad: { slug: 'ghaziabad', name: 'Ghaziabad', state: 'Uttar Pradesh' },
     faridabad: { slug: 'faridabad', name: 'Faridabad', state: 'Haryana' },
@@ -36,6 +37,12 @@ async function fetchRate(slug, fuelType) {
             signal: AbortSignal.timeout(8000)
         });
         if (!res.ok) return null;
+        // An unknown city is silently redirected to a national page whose rate
+        // looks perfectly plausible. Only accept the page that was asked for.
+        if (new URL(res.url).pathname !== new URL(url).pathname) {
+            console.warn(`Skipped ${slug} (${fuelType}): redirected to ${res.url}`);
+            return null;
+        }
         const html = await res.text();
         const m = html.match(/id="fp-price"[^>]*>&#8377;([0-9.]+)/) || html.match(/id="fp-price"[^>]*>[^0-9]*([0-9.]+)/);
         if (m && m[1]) {
@@ -99,14 +106,20 @@ async function updatePrices() {
         await new Promise(r => setTimeout(r, 400));
     }
 
-    currentData.updatedAt = new Date().toISOString();
+    // The date must mean "last time a rate was really fetched".
+    if (updatedCount) currentData.updatedAt = new Date().toISOString();
     currentData.source = 'Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)';
 
     fs.writeFileSync(FILE_PATH, JSON.stringify(currentData, null, 2), 'utf8');
     console.log(`Successfully updated fuel prices (${updatedCount} rates verified). Saved to ${FILE_PATH}`);
 }
 
-updatePrices().catch(err => {
-    console.error('Scraper failed:', err);
-    process.exit(0); // Exit 0 so GitHub Actions does not fail the build if scraping encounters network issues
-});
+// Only when run directly, so a test can load this file without rewriting prices.
+if (require.main === module) {
+    updatePrices().catch(err => {
+        console.error('Scraper failed:', err);
+        process.exit(0); // Exit 0 so GitHub Actions does not fail the build if scraping encounters network issues
+    });
+}
+
+module.exports = { fetchRate, CITY_SLUGS };

@@ -11,7 +11,7 @@
    network does not.
    ═══════════════════════════════════════════════════════ */
 
-const CACHE_NAME = 'fuel-tracker-v39';
+const CACHE_NAME = 'fuel-tracker-v40';
 
 // How long to wait for the network before falling back to cache. Without a
 // timeout, "connected to wifi with no internet" hangs the app instead of
@@ -26,6 +26,8 @@ const APP_SHELL = [
     './style.css',
     './app.js',
     './inventory.js',
+    './sync-core.js',
+    './sync-badge.js',
     './sw-register.js',
     './manifest.json',
     './fuel-prices.json',

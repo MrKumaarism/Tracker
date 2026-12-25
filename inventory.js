@@ -1,6 +1,8 @@
 import { initializeApp } from "./vendor/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "./vendor/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from "./vendor/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from "./vendor/firebase-firestore.js";
+import { createStore, createSync, nextStamp } from "./sync-core.js";
+import { initSyncBadge } from "./sync-badge.js";
 
 // ponytail: config duplicated from app.js on purpose — fuel tracker stays untouched.
 const firebaseConfig = {
@@ -60,6 +62,27 @@ const dbFirestore = initializeFirestore(app, {
     let sortKey = 'purchased';
     let sortDir = 'desc';
     let searchTimer = null;
+
+    // ─── Storage & sync ───
+    // Same rules as the fuel page: this device first, then the cloud.
+    const store = createStore({
+        storage: localStorage,
+        key: LS_KEY,
+        derive: (rows) => rows.map(p => (p.id ? p : { ...p, id: generateId() })),
+    });
+    const sync = createSync({
+        store,
+        write: (entry) => setDoc(doc(purchasesRef(), entry.id), entry),
+        remove: (id) => deleteDoc(doc(purchasesRef(), id)),
+        onEvent: handleSyncEvent,
+        askToAdopt: (count, reply) => showConfirm(
+            `${count} ${count === 1 ? 'purchase' : 'purchases'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
+            () => reply(true),
+            { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
+        ),
+    });
+    let paintSyncBadge = () => {};
+    let renderedRows = null;
 
     // ─── DOM Helpers ───
     const $ = (s) => document.querySelector(s);
@@ -217,7 +240,7 @@ const dbFirestore = initializeFirestore(app, {
     //  INIT
     // ═══════════════════════════════════════════════════════
     function init() {
-        initOfflineBadge();
+        initSyncStatus();
         readStateFromUrl();
         attachSuggest(storeInput, SUGGEST.store);
         addItemRow();
@@ -545,20 +568,51 @@ const dbFirestore = initializeFirestore(app, {
     //  AUTH + DATA
     // ═══════════════════════════════════════════════════════
     function initAuth() {
+        // What is on this device shows at once; the account catches up after.
+        showLocalData();
         onAuthStateChanged(auth, (user) => {
+            if (unsubscribeSnapshot) unsubscribeSnapshot();
+            unsubscribeSnapshot = null;
+            sync.stop();
             currentUser = user;
             updateAuthUI();
-            if (user) {
-                loadFirestoreData();
-            } else {
-                if (unsubscribeSnapshot) unsubscribeSnapshot();
-                purchases = loadFromLocalStorage();
-                render();
-                // Signed out means this is the last synced copy on this device,
-                // not the account. Say so — silence here looks like lost data.
-                if (purchases.length) showToast('Signed out — showing the offline copy. Sign in to sync.');
+            try {
+                store.resolveOwner(user ? user.uid : null);
+                if (user) sync.start(user.uid);
+                else store.signedOut();
+            } catch (err) {
+                console.error('Could not prepare local data:', err);
+                sync.stop();
+                showToast('Could not open this account here: storage full?');
+                return;
             }
+            showLocalData();
+            if (user) loadFirestoreData();
+            // Signed out means this is the last synced copy on this device,
+            // not the account. Say so — silence here looks like lost data.
+            else if (purchases.length) showToast('Signed out — showing the offline copy. Sign in to sync.');
         });
+    }
+
+    function showLocalData() {
+        if (editingId) resetForm();
+        purchases = store.rows();
+        render();
+        paintSyncBadge();
+    }
+
+    function handleSyncEvent(event) {
+        if (event.type === 'owner') showLocalData();
+        if (event.type === 'rows') {
+            purchases = store.rows();
+            // Snapshots also arrive when only the connection state changed.
+            const now = JSON.stringify(purchases);
+            if (now !== renderedRows) render();
+            renderedRows = now;
+            if (event.adopted) showToast(`Syncing ${event.adopted} ${event.adopted === 1 ? 'entry' : 'entries'} saved on this device`);
+            else if (event.replaced) showToast(`${event.replaced} ${event.replaced === 1 ? 'entry has' : 'entries have'} a newer version from another device`);
+        }
+        paintSyncBadge();
     }
 
     function updateAuthUI() {
@@ -590,95 +644,33 @@ const dbFirestore = initializeFirestore(app, {
     function loadFirestoreData() {
         if (!currentUser) return;
         if (unsubscribeSnapshot) unsubscribeSnapshot();
-
-        // Rows typed while signed out live only on this device. The first
-        // snapshot replaces `purchases` wholesale, so upload them once before
-        // that happens or signing in silently destroys them.
-        let uploadedOrphans = false;
-
-        unsubscribeSnapshot = onSnapshot(purchasesRef(), (snapshot) => {
-            const rows = [];
-            snapshot.forEach((d) => rows.push({ id: d.id, ...d.data() }));
-
-            if (!uploadedOrphans) {
-                uploadedOrphans = true;
-                const onServer = new Set(rows.map(r => r.id));
-                const orphans = loadFromLocalStorage().filter(p => p.id && !onServer.has(p.id));
-                if (orphans.length) {
-                    // Fire and forget: the write comes back as another snapshot,
-                    // which is what actually puts the rows on screen.
-                    // ponytail: "not on the server" is the whole test, so a row
-                    // deleted from another device can come back here. That is a
-                    // visible, re-deletable annoyance; losing an offline entry is
-                    // not. Needs a tombstone list to do better.
-                    persistAll(orphans).catch(err => console.error('Offline sync failed:', err));
-                    showToast(`Syncing ${orphans.length} offline ${orphans.length === 1 ? 'entry' : 'entries'} to your account`);
-                }
-            }
-
-            purchases = rows;
-            // Mirror the server into localStorage on every snapshot. Saves used
-            // to write to Firestore only, so the local copy held nothing but
-            // whatever was typed while signed out — and a lapsed session then
-            // rendered that stale list, which read as vanished entries.
-            saveToLocalStorage();
-            render();
+        unsubscribeSnapshot = onSnapshot(purchasesRef(), { includeMetadataChanges: true }, (snapshot) => {
+            const docs = snapshot.docs.map(d => ({ row: { ...d.data(), id: d.id }, unsent: d.metadata.hasPendingWrites }));
+            sync.snapshot(docs, { confirmed: !snapshot.metadata.fromCache });
         }, (err) => {
             console.error('Firestore listen failed:', err);
-            showToast(err.code === 'permission-denied'
-                ? 'No access to your purchases — check Firestore rules'
-                : 'Sync error — showing local data');
-            purchases = loadFromLocalStorage();
-            render();
+            sync.listenFailed(err);
         });
     }
 
-    function loadFromLocalStorage() {
-        try {
-            const raw = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
-            return Array.isArray(raw) ? raw : [];
-        } catch (err) {
-            console.error('Local read failed:', err);
-            return [];
-        }
-    }
-
-    function saveToLocalStorage() {
-        try {
-            localStorage.setItem(LS_KEY, JSON.stringify(purchases));
-        } catch (err) {
-            console.error('Local save failed:', err);
-            showToast('Could not save locally — storage full?');
-        }
-    }
-
-    /** Write a batch of entries in one shot. */
-    async function persistAll(entries) {
-        // Local first, unconditionally. The row is on screen and on this device
-        // before the network is consulted at all.
-        const ids = new Set(entries.map(e => e.id));
-        purchases = [...purchases.filter(p => !ids.has(p.id)), ...entries];
-        saveToLocalStorage();
-        render();
-
+    /** Ask the server again: after a reconnect, a failure, or a tap on the badge. */
+    function reconnect() {
         if (!currentUser) return;
-
-        const batch = writeBatch(dbFirestore);
-        for (const entry of entries) batch.set(doc(purchasesRef(), entry.id), entry);
-        // Deliberately not awaited. Offline, commit() stays pending until the
-        // server answers, which left the Save button stuck on "Saving..." and
-        // the form locked. Firestore has already persisted the mutation to
-        // IndexedDB and flushes it on reconnect.
-        batch.commit().catch(err => console.error('Sync failed:', err));
+        sync.retry();
+        // Still waiting for an answer: the listener that asked is still open.
+        if (sync.status().state === 'undecided' && unsubscribeSnapshot) return;
+        loadFirestoreData();
     }
 
-    async function removeEntry(id) {
-        purchases = purchases.filter(p => p.id !== id);
-        saveToLocalStorage();
+    /** Throws if this device cannot store the rows; the caller reports it. */
+    function persistAll(entries) {
+        purchases = sync.commit({ set: entries });
         render();
+    }
 
-        if (!currentUser) return;
-        deleteDoc(doc(purchasesRef(), id)).catch(err => console.error('Delete sync failed:', err));
+    function removeEntry(id) {
+        purchases = sync.commit({ del: [id] });
+        render();
     }
 
     // ═══════════════════════════════════════════════════════
@@ -817,9 +809,11 @@ const dbFirestore = initializeFirestore(app, {
         const now = Date.now();
 
         return {
+            ...existing,
             id: editingId || generateId(),
             purchasedAt: existing ? stampOf(existing) : now,
             createdAt: existing?.createdAt ?? now,
+            updatedAt: nextStamp(existing),
             productKey: slug(row.productName),
             productName: row.productName,
             category: normaliseLabel(row.category),
@@ -1131,21 +1125,21 @@ const dbFirestore = initializeFirestore(app, {
         toast._timer = setTimeout(() => toast.classList.remove('toast-show'), 3200);
     }
 
-    function showConfirm(message, onConfirm) {
+    function showConfirm(message, onConfirm, { yes = 'Confirm', no = 'Cancel', onCancel, destructive = true } = {}) {
         const overlay = $('#confirmOverlay');
+        const yesBtn = $('#confirmYes');
+        const noBtn = $('#confirmNo');
         $('#confirmMessage').textContent = message;
+        yesBtn.textContent = yes;
+        noBtn.textContent = no;
+        yesBtn.classList.toggle('bg-error', destructive);
+        yesBtn.classList.toggle('text-on-error', destructive);
+        yesBtn.classList.toggle('bg-primary', !destructive);
+        yesBtn.classList.toggle('text-on-primary', !destructive);
         overlay.classList.remove('hidden');
-
-        // Clone the buttons to drop any listener left over from a previous confirm.
-        const yes = $('#confirmYes');
-        const no = $('#confirmNo');
-        const close = () => {
-            overlay.classList.add('hidden');
-            yes.replaceWith(yes.cloneNode(true));
-            no.replaceWith(no.cloneNode(true));
-        };
-        yes.addEventListener('click', () => { close(); onConfirm(); });
-        no.addEventListener('click', close);
+        // Assigned, not added, so nothing is left over from a previous confirm.
+        yesBtn.onclick = () => { overlay.classList.add('hidden'); onConfirm(); };
+        noBtn.onclick = () => { overlay.classList.add('hidden'); if (onCancel) onCancel(); };
     }
 
     // ponytail: one self-check, covers the ways the pure logic actually breaks.
@@ -1200,19 +1194,19 @@ const dbFirestore = initializeFirestore(app, {
     // you can tell that is what is happening. navigator.onLine is a coarse
     // signal (it means "has a network", not "can reach Firestore"), so this
     // stays a quiet badge rather than anything that blocks saving.
-    function initOfflineBadge() {
-        const badge = document.createElement('div');
-        badge.className = 'offline-badge';
-        badge.innerHTML = '<span class="material-symbols-outlined text-[16px]">cloud_off</span><span>Offline — saved here, will sync</span>';
-        document.body.appendChild(badge);
-
-        const paint = () => badge.classList.toggle('is-visible', !navigator.onLine);
-        window.addEventListener('online', () => {
-            paint();
-            showToast('Back online — syncing');
+    function initSyncStatus() {
+        paintSyncBadge = initSyncBadge({ getStatus: sync.status, onRetry: reconnect });
+        window.addEventListener('offline', () => sync.disconnected());
+        window.addEventListener('online', reconnect);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && sync.status().state === 'failed') reconnect();
         });
-        window.addEventListener('offline', paint);
-        paint();
+        // Another tab saved: show its rows instead of a stale list.
+        window.addEventListener('storage', (e) => {
+            if (e.key !== LS_KEY) return;
+            purchases = store.rows();
+            render();
+        });
     }
 
     init();

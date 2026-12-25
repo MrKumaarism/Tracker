@@ -1,6 +1,8 @@
 import { initializeApp } from "./vendor/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "./vendor/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from "./vendor/firebase-firestore.js";
+import { createStore, createSync, nextStamp } from "./sync-core.js";
+import { initSyncBadge, describeSync } from "./sync-badge.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDDI6XzGK9BMwpD6U9e1SMk8QiH9INyo6w",
@@ -90,6 +92,32 @@ function isSupportFuel(vehicleType, fuelType) {
     let unsubscribePreferencesSnapshot = null;
     let activeFilter = 'All';
     let currentFormPrevOdo = null;
+
+    // ─── Storage & sync ───
+    // Every write goes through `sync.commit`: this device first, then the cloud.
+    // Vehicles and cities travel with the entries when the account changes.
+    const store = createStore({
+        storage: localStorage,
+        key: LS_KEY,
+        extraKeys: [LS_VEHICLES_KEY, LS_FUEL_CITIES_KEY],
+        derive: (rows) => { entries = rows; migrateEntries(); return entries; },
+    });
+    const sync = createSync({
+        store,
+        write: (entry) => setDoc(doc(dbFirestore, 'users', currentUser.uid, 'entries', entry.id), entry),
+        remove: (id) => deleteDoc(doc(dbFirestore, 'users', currentUser.uid, 'entries', id)),
+        onEvent: handleSyncEvent,
+        askToAdopt: (count, reply) => showConfirm(
+            `${count} fuel ${count === 1 ? 'entry' : 'entries'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
+            () => reply(true),
+            { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
+        ),
+    });
+    let paintSyncBadge = () => {};
+    let renderedRows = null;
+    // Odometer readings worked out while linking fills. Kept beside the entries,
+    // never written into them: they used to overwrite what was typed.
+    let inferredOdometer = new Map();
 
     // ─── DOM Helpers ───
     const $ = (s) => document.querySelector(s);
@@ -332,12 +360,56 @@ function isSupportFuel(vehicleType, fuelType) {
         return JSON.parse(JSON.stringify(DEFAULT_VEHICLES));
     }
 
-    function saveVehicles() {
+    function saveVehicles(removedName) {
         localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
-        if (currentUser) {
-            const vehRef = doc(dbFirestore, 'users', currentUser.uid, 'settings', 'vehicles');
-            setDoc(vehRef, { list: vehicles }).catch(err => console.error('Vehicle sync failed:', err));
-        }
+        const removed = store.flag('vehicles')?.removed || [];
+        markVehiclesUnsent(removedName ? [...removed, removedName.toLowerCase()] : removed);
+        pushVehicles();
+    }
+
+    function markVehiclesUnsent(removed = []) {
+        store.setFlag('vehicles', { removed, at: Date.now() + Math.random() });
+    }
+
+    // The whole list is one cloud document, so it is only sent once the
+    // server's current list has been seen and merged (see onVehicles).
+    let vehiclesLive = false;
+    let vehiclesSent = null;
+    function pushVehicles() {
+        const flag = store.flag('vehicles');
+        if (!currentUser || !vehiclesLive || !flag || vehiclesSent === flag.at) return;
+        const uid = currentUser.uid;
+        vehiclesSent = flag.at;
+        setDoc(doc(dbFirestore, 'users', uid, 'settings', 'vehicles'), { list: vehicles })
+            .then(() => {
+                if (store.owner() === uid && store.flag('vehicles')?.at === flag.at) store.setFlag('vehicles', undefined);
+            })
+            .catch(err => {
+                console.error('Vehicle sync failed:', err);
+                showToast('Vehicle saved here, but not synced yet');
+            });
+    }
+
+    function onVehicles(docSnap) {
+        const { fromCache, hasPendingWrites } = docSnap.metadata;
+        const cloud = docSnap.exists() && Array.isArray(docSnap.data()?.list) ? docSnap.data().list : [];
+        vehiclesLive = !fromCache;
+
+        if (vehiclesLive && !cloud.length && localStorage.getItem(LS_VEHICLES_KEY) && !store.flag('vehicles')) markVehiclesUnsent();
+        const flag = store.flag('vehicles');
+        if (flag) {
+            if (fromCache || hasPendingWrites) return;
+            const have = new Set(vehicles.map(v => v.name.toLowerCase()));
+            vehicles = [...vehicles, ...cloud.filter(v => !have.has(v.name.toLowerCase()) && !flag.removed.includes(v.name.toLowerCase()))];
+        } else if (cloud.length) {
+            vehicles = cloud;
+        } else return;
+
+        localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
+        pushVehicles();
+        renderVehiclesUI();
+        store.refresh();
+        render();
     }
 
     function getVehicle(nameOrType) {
@@ -380,7 +452,9 @@ function isSupportFuel(vehicleType, fuelType) {
             </label>`;
         }).join('');
 
-        if (!groupEl.querySelector('input[name="vehicleType"]:checked')) {
+        const editedVehicle = editedEntry()?.vehicleType;
+        const editingRemovedVehicle = editedVehicle && !vehicles.some(v => v.name === editedVehicle);
+        if (!editingRemovedVehicle && !groupEl.querySelector('input[name="vehicleType"]:checked')) {
             const firstRadio = groupEl.querySelector('input[name="vehicleType"]');
             if (firstRadio) firstRadio.checked = true;
         }
@@ -473,7 +547,7 @@ function isSupportFuel(vehicleType, fuelType) {
             calculateLive();
         }
 
-        recalculateChainsLocal();
+        store.refresh();
         render();
         closeVehicleModalDialog();
     }
@@ -495,7 +569,7 @@ function isSupportFuel(vehicleType, fuelType) {
 
         showConfirm(`Delete vehicle "${v.name}"?${countMsg} This will remove it from your vehicle options.`, () => {
             vehicles = vehicles.filter(x => x.name.toLowerCase() !== name.toLowerCase());
-            saveVehicles();
+            saveVehicles(v.name);
             renderVehiclesUI();
             renderManageVehiclesUI();
 
@@ -509,7 +583,7 @@ function isSupportFuel(vehicleType, fuelType) {
                 }
             }
 
-            recalculateChainsLocal();
+            store.refresh();
             render();
             showToast(`Vehicle "${v.name}" deleted`);
         });
@@ -556,19 +630,18 @@ function isSupportFuel(vehicleType, fuelType) {
     //  INIT
     // ═══════════════════════════════════════════════════════
     async function init() {
-        entries = loadFromLocalStorage();
         userFuelCities = loadUserFuelCities();
         vehicles = loadVehicles();
-        migrateEntries();
+        store.refresh();
         populateCityDropdowns();
         syncPreferencesUI();
         renderVehiclesUI();
-        initOfflineBadge();
+        initSyncStatus();
         setDefaultDate();
         bindEvents();
         initNavigation();
         syncFuelTypeForVehicle({ resetPrice: false });
-        calculateLive();
+        render();
 
         // Fetch live fuel rates in background
         fetchLiveFuelPrices();
@@ -587,14 +660,13 @@ function isSupportFuel(vehicleType, fuelType) {
 
     // ─── Migrate old entry format ───
     function migrateEntries() {
-        let changed = false;
         entries = entries.map(e => {
             // Old format used 'cost' instead of 'spent'
             if (e.cost !== undefined && e.spent === undefined) {
                 e.spent = e.cost;
                 delete e.cost;
-                changed = true;
             }
+            if (!e.id) e.id = generateId();
             // Ensure spent is a valid number
             if (typeof e.spent !== 'number' || isNaN(e.spent)) e.spent = 0;
             if (typeof e.km !== 'number' || isNaN(e.km)) e.km = 0;
@@ -604,7 +676,7 @@ function isSupportFuel(vehicleType, fuelType) {
             if (!e.qty && e.price > 0) e.qty = +(e.spent / e.price).toFixed(3);
             if (!e.unit) e.unit = e.fuelType === 'CNG' ? 'km/kg' : 'km/L';
             if (!e.createdAt) e.createdAt = Date.now();
-            if (!e.updatedAt) e.updatedAt = Date.now();
+            if (!e.updatedAt) e.updatedAt = e.createdAt;
             if (e.tripEntered === undefined) {
                 e.tripEntered = e.km;
             }
@@ -614,20 +686,16 @@ function isSupportFuel(vehicleType, fuelType) {
             if (!e.odometer) {
                 if (initialOdo > 0 && e.tripEntered >= initialOdo) {
                     e.odometer = e.tripEntered;
-                    changed = true;
                 } else if (e.tripEntered >= 500) {
                     e.odometer = e.tripEntered;
-                    changed = true;
                 } else if (e.km >= 500) {
                     e.odometer = e.km;
-                    changed = true;
                 }
             }
             return e;
         });
         
         recalculateChainsLocal();
-        if (changed) saveToLocalStorage();
     }
 
     // ═══════════════════════════════════════════════════════
@@ -637,26 +705,60 @@ function isSupportFuel(vehicleType, fuelType) {
     
     function initAuth() {
         onAuthStateChanged(auth, (user) => {
+            stopListening();
+            sync.stop();
             currentUser = user;
             updateAuthUI();
-            if (user) {
-                // Logged in: load from Firestore
-                loadFirestoreData();
-            } else {
-                // Logged out: fallback to local storage
-                if (unsubscribeSnapshot) unsubscribeSnapshot();
-                if (unsubscribeVehiclesSnapshot) unsubscribeVehiclesSnapshot();
-                if (unsubscribePreferencesSnapshot) unsubscribePreferencesSnapshot();
-                entries = loadFromLocalStorage();
-                userFuelCities = loadUserFuelCities();
-                vehicles = loadVehicles();
-                populateCityDropdowns();
-                syncPreferencesUI();
-                renderVehiclesUI();
-                updateLivePriceUI();
-                render();
+            try {
+                store.resolveOwner(user ? user.uid : null);
+                if (user) {
+                    // Vehicles set up before the first sign-in join the account too.
+                    const fromThisDevice = store.owner() === null && localStorage.getItem(LS_VEHICLES_KEY);
+                    sync.start(user.uid);
+                    if (fromThisDevice) markVehiclesUnsent();
+                } else {
+                    store.signedOut();
+                }
+            } catch (err) {
+                console.error('Could not prepare local data:', err);
+                sync.stop();
+                showToast('Could not open this account here: storage full?');
+                return;
             }
+            showLocalData();
+            if (user) loadFirestoreData();
         });
+    }
+
+    /** Re-read everything this device holds for the current account. */
+    function showLocalData() {
+        if (editingId) resetForm();
+        userFuelCities = loadUserFuelCities();
+        vehicles = loadVehicles();
+        store.refresh();
+        populateCityDropdowns();
+        syncPreferencesUI();
+        renderVehiclesUI();
+        updateLivePriceUI();
+        render();
+        paintSyncBadge();
+    }
+
+    function handleSyncEvent(event) {
+        if (event.type === 'owner') {
+            if (event.kept && event.extra && localStorage.getItem(LS_VEHICLES_KEY)) markVehiclesUnsent();
+            showLocalData();
+            listenToSettings();
+        } else if (event.type === 'rows') {
+            // Snapshots also arrive when only the connection state changed.
+            const now = JSON.stringify(entries);
+            if (now !== renderedRows) render();
+            renderedRows = now;
+            if (event.adopted) showToast(`Syncing ${event.adopted} ${event.adopted === 1 ? 'entry' : 'entries'} saved on this device`);
+            else if (event.replaced) showToast(`${event.replaced} ${event.replaced === 1 ? 'entry has' : 'entries have'} a newer version from another device`);
+        }
+        paintSyncBadge();
+        if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
     }
 
     function updateAuthUI() {
@@ -688,13 +790,17 @@ function isSupportFuel(vehicleType, fuelType) {
         }
     }
 
-    function loadFirestoreData() {
-        if (!currentUser) return;
-        const entriesRef = collection(dbFirestore, 'users', currentUser.uid, 'entries');
-        
-        if (unsubscribeSnapshot) unsubscribeSnapshot();
-        if (unsubscribeVehiclesSnapshot) unsubscribeVehiclesSnapshot();
-        if (unsubscribePreferencesSnapshot) unsubscribePreferencesSnapshot();
+    function stopListening() {
+        for (const unsubscribe of [unsubscribeSnapshot, unsubscribeVehiclesSnapshot, unsubscribePreferencesSnapshot]) {
+            if (unsubscribe) unsubscribe();
+        }
+        unsubscribeSnapshot = unsubscribeVehiclesSnapshot = unsubscribePreferencesSnapshot = null;
+        vehiclesLive = false;
+        vehiclesSent = null;
+    }
+
+    function listenToSettings() {
+        if (!currentUser || unsubscribeVehiclesSnapshot) return;
 
         // Listen for preferences
         const prefRef = doc(dbFirestore, 'users', currentUser.uid, 'settings', 'preferences');
@@ -711,85 +817,46 @@ function isSupportFuel(vehicleType, fuelType) {
 
         // Listen for vehicles
         const vehRef = doc(dbFirestore, 'users', currentUser.uid, 'settings', 'vehicles');
-        unsubscribeVehiclesSnapshot = onSnapshot(vehRef, (docSnap) => {
-            if (docSnap.exists() && Array.isArray(docSnap.data()?.list) && docSnap.data().list.length > 0) {
-                vehicles = docSnap.data().list;
-                localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
-                renderVehiclesUI();
-                recalculateChainsLocal();
-                render();
-            }
-        }, (err) => {
+        unsubscribeVehiclesSnapshot = onSnapshot(vehRef, { includeMetadataChanges: true }, onVehicles, (err) => {
+            vehiclesLive = false;
             console.warn("Vehicles listener offline/fallback:", err);
         });
-        
-        // Entries logged while signed out live only on this device, and the
-        // first snapshot replaces `entries` wholesale. Upload them once before
-        // that happens or signing in silently destroys them.
-        let uploadedOrphans = false;
+    }
 
-        unsubscribeSnapshot = onSnapshot(entriesRef, (snapshot) => {
-            const serverEntries = [];
-            snapshot.forEach((doc) => {
-                serverEntries.push(doc.data());
-            });
+    function loadFirestoreData() {
+        if (!currentUser) return;
+        stopListening();
 
-            if (!uploadedOrphans) {
-                uploadedOrphans = true;
-                const onServer = new Set(serverEntries.map(e => e.id));
-                const orphans = loadFromLocalStorage().filter(e => e.id && !onServer.has(e.id));
-                if (orphans.length) {
-                    // ponytail: "absent from the server" is the whole test, so a
-                    // row deleted on another device can come back. Visible and
-                    // re-deletable; losing an offline entry is not. A tombstone
-                    // list is the upgrade if this ever bites.
-                    orphans.forEach(e => {
-                        serverEntries.push(e);
-                        putEntryFirestore(e).catch(err => console.error('Sync failed:', err));
-                    });
-                    showToast(`Syncing ${orphans.length} offline ${orphans.length === 1 ? 'entry' : 'entries'} to your account`);
-                }
-            }
+        // Nothing from this account may touch the rows on this device until it
+        // is settled whose they are; handleSyncEvent('owner') carries on.
+        if (sync.status().state !== 'undecided') listenToSettings();
 
-            entries = serverEntries;
-            saveToLocalStorage(); // Backup
-            migrateEntries();
-            render();
+        const entriesRef = collection(dbFirestore, 'users', currentUser.uid, 'entries');
+        unsubscribeSnapshot = onSnapshot(entriesRef, { includeMetadataChanges: true }, (snapshot) => {
+            const docs = snapshot.docs.map(d => ({ row: { ...d.data(), id: d.id }, unsent: d.metadata.hasPendingWrites }));
+            sync.snapshot(docs, { confirmed: !snapshot.metadata.fromCache });
         }, (error) => {
             console.error("Error listening to Firestore:", error);
-            showToast("Sync error. Working offline.");
+            sync.listenFailed(error);
         });
     }
 
-    async function putEntryFirestore(entry) {
+    /** Ask the server again: after a reconnect, a failure, or a tap on the badge. */
+    function reconnect() {
         if (!currentUser) return;
-        const entryRef = doc(dbFirestore, 'users', currentUser.uid, 'entries', entry.id);
-        await setDoc(entryRef, entry);
+        sync.retry();
+        // Still waiting for an answer: the listener that asked is still open.
+        if (sync.status().state === 'undecided' && unsubscribeSnapshot) return;
+        loadFirestoreData();
     }
 
-    async function deleteEntryFirestore(id) {
-        if (!currentUser) return;
-        const entryRef = doc(dbFirestore, 'users', currentUser.uid, 'entries', id);
-        await deleteDoc(entryRef);
+    /** The reading typed for this fill, else one inferred from its neighbours, else 0. */
+    function odometerOf(entry) {
+        return entry.odometer > 0 ? entry.odometer : (inferredOdometer.get(entry.id) || 0);
     }
 
-    async function clearFirestore() {
-        if (!currentUser) return;
-        entries.forEach(async (entry) => {
-            await deleteEntryFirestore(entry.id);
-        });
-    }
-
-    // ─── localStorage fallback ───
-    function loadFromLocalStorage() {
-        try { return JSON.parse(localStorage.getItem(LS_KEY)) || []; }
-        catch { return []; }
-    }
-    function saveToLocalStorage() {
-        localStorage.setItem(LS_KEY, JSON.stringify(entries));
-    }
-    
     function recalculateChainsLocal() {
+        inferredOdometer = new Map();
         const groups = {};
         entries.forEach(e => {
             const key = e.vehicleType + '_' + e.fuelType;
@@ -826,20 +893,24 @@ function isSupportFuel(vehicleType, fuelType) {
 
                 if (i + 1 < group.length) {
                     const nextEntry = group[i + 1];
-                    const nextKm = (nextEntry.odometer !== undefined && nextEntry.odometer > 0)
-                        ? nextEntry.odometer
-                        : (nextEntry.tripEntered || 0);
+                    const nextKm = odometerOf(nextEntry) || nextEntry.tripEntered || 0;
 
                     // Determine starting odometer for cycle i
                     let startOdo = null;
-                    if (entry.odometer !== undefined && entry.odometer > 0) {
-                        startOdo = entry.odometer;
+                    if (odometerOf(entry)) {
+                        startOdo = odometerOf(entry);
                     } else if (i === 0 && initialOdo > 0) {
                         startOdo = initialOdo;
                     } else if (i > 0) {
                         const prevE = group[i - 1];
-                        if (prevE.odometer !== undefined && prevE.odometer > 0) {
-                            startOdo = prevE.odometer;
+                        if (odometerOf(prevE)) {
+                            startOdo = odometerOf(prevE);
+                            // This fill came after its own trip, so the clock had
+                            // moved on by then. Without this the trip is counted
+                            // twice. Small numbers may be trips themselves.
+                            const reading = startOdo + (entry.tripEntered || 0);
+                            const isRealOdometer = startOdo >= 500 || (initialOdo > 0 && startOdo >= initialOdo);
+                            if (isRealOdometer && nextKm >= reading) startOdo = reading;
                         } else if (prevE.tripEntered !== undefined && prevE.tripEntered >= 500) {
                             startOdo = prevE.tripEntered;
                         } else if (initialOdo > 0 && prevE.tripEntered >= initialOdo) {
@@ -850,8 +921,8 @@ function isSupportFuel(vehicleType, fuelType) {
                     // If nextKm is an odometer reading >= startOdo:
                     if (startOdo !== null && nextKm >= startOdo) {
                         entry.distanceDriven = +(nextKm - startOdo).toFixed(1);
-                        if (!entry.odometer) entry.odometer = startOdo;
-                        if (!nextEntry.odometer) nextEntry.odometer = nextKm;
+                        if (!odometerOf(entry)) inferredOdometer.set(entry.id, startOdo);
+                        if (!odometerOf(nextEntry)) inferredOdometer.set(nextEntry.id, nextKm);
                     } else {
                         entry.distanceDriven = nextEntry.tripEntered || 0;
                     }
@@ -874,27 +945,8 @@ function isSupportFuel(vehicleType, fuelType) {
             }
         }
         entries = updatedEntries;
-        saveToLocalStorage();
     }
     
-    async function recalculateAndSyncChains() {
-        recalculateChainsLocal();
-        // Local first, unconditionally. Whatever happens to the network, the
-        // entry is on this device before the function returns.
-        saveToLocalStorage();
-
-        if (!currentUser) return;
-
-        // Deliberately not awaited. Offline, setDoc()'s promise stays pending
-        // until the server acknowledges — awaiting it here froze the form on
-        // "Saving..." forever. Firestore has already written the mutation to
-        // IndexedDB by the time setDoc() returns and flushes it on reconnect,
-        // so the write is durable without the wait.
-        for (const entry of entries) {
-            putEntryFirestore(entry).catch(err => console.error('Sync failed:', err));
-        }
-    }
-
     // ═══════════════════════════════════════════════════════
     //  NAVIGATION
     // ═══════════════════════════════════════════════════════
@@ -1082,7 +1134,26 @@ function isSupportFuel(vehicleType, fuelType) {
     // first fill of a vehicle+fuel combo there is no previous tank, so the field
     // has nothing to measure. For second-hand or odometer-tracked vehicles, it
     // records the baseline odometer reading.
+    /** The entry open in the form, or undefined when logging a new one. */
+    function editedEntry() {
+        return editingId ? entries.find(en => en.id === editingId) : undefined;
+    }
+
+    /** Selected vehicle; an edited fill keeps its own when that vehicle was deleted. */
+    function formVehicle() {
+        return $('input[name="vehicleType"]:checked')?.value || editedEntry()?.vehicleType || null;
+    }
+
+    /** What was originally typed, if the form still describes the same vehicle and fuel. */
+    function originalReading() {
+        const original = editedEntry();
+        const fuel = $('input[name="fuelType"]:checked')?.value;
+        return original && original.vehicleType === formVehicle() && original.fuelType === fuel ? original.km : null;
+    }
+
     function setTripLocked(locked, reason, prevOdo, initialOdo) {
+        const original = originalReading();
+        if (original !== null && (locked || kmInput.disabled)) kmInput.value = original;
         kmInput.disabled = locked;
         kmInput.required = !locked;
         kmInput.classList.toggle('opacity-50', locked);
@@ -1090,7 +1161,7 @@ function isSupportFuel(vehicleType, fuelType) {
         const hasOdometer = (initialOdo > 0) || (prevOdo !== null && prevOdo > 0);
 
         if (locked) {
-            kmInput.value = (reason === 'first' && initialOdo > 0) ? initialOdo : '0';
+            if (original === null) kmInput.value = (reason === 'first' && initialOdo > 0) ? initialOdo : '0';
             kmInput.dataset.prefilledPrefix = '';
             if (kmHint) {
                 kmHint.classList.remove('hidden');
@@ -1147,9 +1218,8 @@ function isSupportFuel(vehicleType, fuelType) {
         const spent = parseFloat(spentInput.value);
         
         const fuelRadio = $('input[name="fuelType"]:checked');
-        const vehRadio = $('input[name="vehicleType"]:checked');
         const fuelType = fuelRadio ? fuelRadio.value : null;
-        const vehicleType = vehRadio ? vehRadio.value : null;
+        const vehicleType = formVehicle();
 
         // UI Refs
         const prevBox = $('#preview-previous-cycle');
@@ -1198,8 +1268,8 @@ function isSupportFuel(vehicleType, fuelType) {
             }
 
             if (prevEntry) {
-                if (prevEntry.odometer !== undefined && prevEntry.odometer > 0) {
-                    prevOdo = prevEntry.odometer;
+                if (odometerOf(prevEntry)) {
+                    prevOdo = odometerOf(prevEntry);
                 } else if (prevEntry.tripEntered !== undefined && prevEntry.tripEntered > 0) {
                     prevOdo = prevEntry.tripEntered;
                 } else if (prevEntry.km !== undefined && prevEntry.km > 0) {
@@ -1268,13 +1338,12 @@ function isSupportFuel(vehicleType, fuelType) {
         let origHtml = submitBtn ? submitBtn.innerHTML : 'Save Entry';
         try {
             const fuelRadio   = $('input[name="fuelType"]:checked');
-            const vehRadio    = $('input[name="vehicleType"]:checked');
-            if (!fuelRadio || !vehRadio) {
+            const vehicleType = formVehicle();
+            if (!fuelRadio || !vehicleType) {
                 showToast('Please select fuel type and vehicle');
                 return;
             }
             const fuelType    = fuelRadio.value;
-            const vehicleType = vehRadio.value;
             const km          = parseFloat(kmInput.value);
             const price       = parseFloat(priceInput.value);
             const spent       = parseFloat(spentInput.value);
@@ -1296,29 +1365,28 @@ function isSupportFuel(vehicleType, fuelType) {
                 || (initialOdo > 0 && km >= initialOdo)
                 || (km >= 500);
 
+            // Start from the stored entry so an edit never drops a field it does
+            // not know about, and leave the reading alone unless it was changed.
+            const existing = editedEntry();
+            const readingChanged = !existing || km !== originalReading();
             const entry = {
+                ...existing,
                 id: editingId || generateId(),
                 fuelType,
                 vehicleType,
-                km: km, // Keep for legacy
-                tripEntered: km,
-                odometer: isOdo ? km : undefined,
                 price,
                 spent,
                 qty,
                 unit,
                 date,
-                createdAt: editingId
-                    ? (entries.find(en => en.id === editingId)?.createdAt || Date.now())
-                    : Date.now(),
-                updatedAt: Date.now(),
+                createdAt: existing?.createdAt || Date.now(),
+                updatedAt: nextStamp(existing),
             };
-
-            if (editingId) {
-                const idx = entries.findIndex(en => en.id === editingId);
-                if (idx !== -1) entries[idx] = entry;
-            } else {
-                entries.push(entry);
+            if (readingChanged) {
+                entry.km = km; // Keep for legacy
+                entry.tripEntered = km;
+                if (isOdo) entry.odometer = km;
+                else delete entry.odometer;
             }
 
             // Button animation
@@ -1329,8 +1397,8 @@ function isSupportFuel(vehicleType, fuelType) {
             submitBtn.innerHTML = `<span class="material-symbols-outlined text-[18px] animate-spin">sync</span><span>Saving...</span>`;
             submitBtn.classList.add('opacity-80', 'pointer-events-none');
 
-            // recalculate and sync
-            await recalculateAndSyncChains();
+            // On this device before anything else. Uploading carries on by itself.
+            sync.commit({ set: [entry] });
 
             setTimeout(() => {
                 submitBtn.innerHTML = `<span class="material-symbols-outlined text-[18px]">check</span><span>Saved!</span>`;
@@ -1358,6 +1426,8 @@ function isSupportFuel(vehicleType, fuelType) {
                 submitBtn.setAttribute('aria-busy', 'false');
             }
             saving = false;
+            entries = store.rows();
+            render();
             showToast('Save failed: ' + (err.message || 'unknown error'));
         }
     }
@@ -1377,8 +1447,11 @@ function isSupportFuel(vehicleType, fuelType) {
         const vehRadio = $(`input[name="vehicleType"][value="${entry.vehicleType}"]`);
         if (fuelRadio) fuelRadio.checked = true;
         if (vehRadio) vehRadio.checked = true;
+        else $$('input[name="vehicleType"]').forEach(radio => { radio.checked = false; });
 
-        kmInput.value    = entry.odometer !== undefined ? entry.odometer : (entry.tripEntered !== undefined ? entry.tripEntered : entry.km);
+        // What was typed, not the odometer worked out from it: showing the
+        // latter saved it back as if it had been typed.
+        kmInput.value    = entry.km;
         priceInput.value = entry.price;
         spentInput.value = entry.spent;
         dateInput.value  = entry.date;
@@ -1438,13 +1511,7 @@ function isSupportFuel(vehicleType, fuelType) {
             : 'Delete this fuel entry? This cannot be undone.';
         showConfirm(what, async () => {
             if (editingId === id) resetForm();
-            entries = entries.filter(en => en.id !== id);
-            // Not awaited, same reason as the write path: offline this never
-            // resolves, and the delete is already queued locally.
-            if (currentUser) {
-                deleteEntryFirestore(id).catch(err => console.error('Delete sync failed:', err));
-            }
-            await recalculateAndSyncChains();
+            sync.commit({ del: [id] });
             showToast('🗑️ Entry deleted');
             render();
         });
@@ -1902,8 +1969,8 @@ function isSupportFuel(vehicleType, fuelType) {
             const mileageBadge = clone.querySelector('.log-mileage-badge');
 
             if (isPending) {
-                kmEl.textContent = (entry.odometer !== undefined && entry.odometer > 0)
-                    ? `Odo ${formatNumber(entry.odometer)}`
+                kmEl.textContent = odometerOf(entry)
+                    ? `Odo ${formatNumber(odometerOf(entry))}`
                     : 'Pending';
                 kmEl.classList.add('text-sm', 'italic', 'text-on-surface-variant');
                 kmEl.classList.remove('text-xl', 'text-on-surface');
@@ -2016,7 +2083,7 @@ function isSupportFuel(vehicleType, fuelType) {
 
     function updateDataPage() {
         if (dataEntryCount) dataEntryCount.textContent = entries.length;
-        if (dataStorageType) dataStorageType.textContent = currentUser ? 'Firebase' : 'localStorage';
+        if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
         renderManageVehiclesUI();
     }
 
@@ -2057,27 +2124,22 @@ function isSupportFuel(vehicleType, fuelType) {
             );
             if (valid.length === 0) throw new Error('No valid entries found');
 
-            for (const entry of valid) {
-                if (!entry.id) entry.id = generateId();
-                // Ensure all fields exist
-                if (!entry.price && entry.spent && entry.qty) entry.price = +(entry.spent / entry.qty).toFixed(2);
-                if (!entry.qty && entry.price && entry.spent) entry.qty = +(entry.spent / entry.price).toFixed(3);
-                if (!entry.mileage && entry.km && entry.qty) entry.mileage = +(entry.km / entry.qty).toFixed(2);
-                if (!entry.costPerKm && entry.km && entry.spent) entry.costPerKm = +(entry.spent / entry.km).toFixed(2);
-                if (!entry.unit) entry.unit = entry.fuelType === 'CNG' ? 'km/kg' : 'km/L';
-                if (!entry.createdAt) entry.createdAt = Date.now();
-                entry.updatedAt = Date.now();
-
-                const idx = entries.findIndex(en => en.id === entry.id);
-                if (idx !== -1) entries[idx] = entry;
-                else entries.push(entry);
-
-                if (currentUser) { try { await putEntryFirestore(entry); } catch {} }
+            const byId = new Map(entries.map(en => [en.id, en]));
+            const incoming = new Map();
+            for (const row of valid) {
+                // An id becomes part of a cloud path, so only plain ones are kept.
+                const id = /^[\w-]+$/.test(row.id) ? row.id : generateId();
+                const createdAt = row.createdAt || Date.now();
+                const entry = { ...row, id, createdAt, updatedAt: row.updatedAt || createdAt };
+                // Never let an old backup undo a later edit.
+                const current = incoming.get(id) || byId.get(id);
+                if (!current || entry.updatedAt > (current.updatedAt || 0)) incoming.set(id, entry);
             }
 
-            saveToLocalStorage();
+            if (incoming.size) sync.commit({ set: [...incoming.values()] });
             render();
-            showToast(`📤 Imported ${valid.length} entries`);
+            const skipped = valid.length - incoming.size;
+            showToast(`📤 Imported ${incoming.size} ${incoming.size === 1 ? 'entry' : 'entries'}${skipped ? `, ${skipped} already here` : ''}`);
         } catch (err) {
             showToast(`Import failed: ${err.message}`);
         }
@@ -2088,11 +2150,7 @@ function isSupportFuel(vehicleType, fuelType) {
     function handleClear() {
         if (entries.length === 0) { showToast('Already empty'); return; }
         showConfirm('Delete ALL entries? This cannot be undone.', async () => {
-            if (currentUser) {
-                try { await clearFirestore(); } catch(e) { console.error(e); }
-            }
-            entries = [];
-            saveToLocalStorage();
+            sync.commit({ del: entries.map(en => en.id) });
             render();
             resetForm();
             showToast('🗑️ All data cleared');
@@ -2142,36 +2200,40 @@ function isSupportFuel(vehicleType, fuelType) {
     }
 
     // ─── Confirm dialog ───
-    function showConfirm(message, onConfirm) {
+    function showConfirm(message, onConfirm, { yes = 'Confirm', no = 'Cancel', onCancel, destructive = true } = {}) {
         confirmMessage.textContent = message;
+        confirmYes.textContent = yes;
+        confirmNo.textContent = no;
+        confirmYes.classList.toggle('bg-error', destructive);
+        confirmYes.classList.toggle('text-on-error', destructive);
+        confirmYes.classList.toggle('bg-primary', !destructive);
+        confirmYes.classList.toggle('text-on-primary', !destructive);
         confirmOverlay.classList.remove('hidden');
         confirmYes.onclick = () => {
             confirmOverlay.classList.add('hidden');
             onConfirm();
         };
+        confirmNo.onclick = () => { if (onCancel) onCancel(); };
     }
 
     // ─── Public API for inline events ───
     window.FuelApp = { edit: startEdit, delete: deleteEntry };
 
-    // ─── Offline indicator ───
-    // Writes now succeed offline and sync later, which is only reassuring if
-    // you can tell that is what is happening. navigator.onLine is a coarse
-    // signal (it means "has a network", not "can reach Firestore"), so this
-    // stays a quiet badge rather than anything that blocks saving.
-    function initOfflineBadge() {
-        const badge = document.createElement('div');
-        badge.className = 'offline-badge';
-        badge.innerHTML = '<span class="material-symbols-outlined text-[16px]">cloud_off</span><span>Offline — saved here, will sync</span>';
-        document.body.appendChild(badge);
-
-        const paint = () => badge.classList.toggle('is-visible', !navigator.onLine);
-        window.addEventListener('online', () => {
-            paint();
-            showToast('Back online — syncing');
+    // ─── Sync status ───
+    function initSyncStatus() {
+        paintSyncBadge = initSyncBadge({ getStatus: sync.status, onRetry: reconnect });
+        window.addEventListener('offline', () => sync.disconnected());
+        window.addEventListener('online', reconnect);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && sync.status().state === 'failed') reconnect();
         });
-        window.addEventListener('offline', paint);
-        paint();
+        // Another tab saved: show its rows instead of a stale list.
+        window.addEventListener('storage', (e) => {
+            if (e.key !== LS_KEY) return;
+            entries = store.rows();
+            recalculateChainsLocal();
+            render();
+        });
     }
 
     // ─── Go ───
