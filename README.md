@@ -9,8 +9,8 @@ A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) buil
 ## ✨ Features
 
 - **Add, Edit, Delete** fuel entries
-- **Fuel Types**: Petrol (litres) & CNG (kg)
-- **Vehicle Types**: Car & Bike
+- **Fuel Types**: Petrol, Diesel, LPG (litres) & CNG (kg). Daily city rates cover Petrol and CNG
+- **Vehicles**: any number, each with its own main fuel, optional additional fuel, starting odometer and trip meter or odometer
 - **Auto Average**: Calculates `km/L` or `km/kg` in real-time as you type
 - **Summary Stats**: Total KM, fuel consumed, amount spent, overall mileage
 - **History**: Filterable table (desktop) + responsive cards (mobile)
@@ -30,6 +30,8 @@ fuel-tracker/
 ├── index.html          # Main page
 ├── style.css           # Styles & design system
 ├── app.js              # Application logic
+├── fuel-cycles.js      # How fills are linked into distances and costs
+├── vehicles.js         # Vehicle identity and setup
 ├── manifest.json       # PWA manifest
 ├── service-worker.js   # Offline caching
 ├── README.md
@@ -108,6 +110,15 @@ Then open [http://localhost:8000](http://localhost:8000)
 | **Restore** | "Restore Backup" adds what is missing. Older JSON exports still work |
 
 > ⚠️ Clearing browser data removes everything that is only on this device: all entries if you are signed out, and anything not synced yet if you are signed in. Make a backup first.
+
+---
+
+## 🧮 How Distance Is Measured
+
+- A fill of a vehicle's **main fuel** ends the previous cycle and starts the next. Fills of an **additional fuel** only add cost.
+- **Trip meter**: the distance since the last main-fuel fill. **Odometer**: the difference from the last reading. **Not sure**: the cost is kept and the distance stays unknown.
+- Each fill stores what was typed and what it meant (`log`), so changing a vehicle's settings never changes past fills.
+- Fills from older versions have no `log`. They keep the rules and results they always had.
 
 ---
 

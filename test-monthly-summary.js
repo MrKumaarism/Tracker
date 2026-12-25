@@ -1,21 +1,9 @@
-// Check for the history page's monthly aggregation: node test-monthly-summary.js
-// ponytail: pulls the function straight out of app.js instead of introducing a
-// module system, so the test always runs the shipped code.
-const assert = require('assert');
-const fs = require('fs');
+// Check for the history page's monthly aggregation: node --test test-monthly-summary.js
+const test = require('node:test');
+const assert = require('node:assert');
 
-const src = fs.readFileSync(require('path').join(__dirname, 'app.js'), 'utf8');
-const start = src.indexOf('    function buildMonthlySummary(list) {');
-const end = src.indexOf('    function monthLabel(key) {');
-assert.ok(start !== -1 && end > start, 'buildMonthlySummary not found in app.js');
-// isSupportFuel lives at module scope and decides which fills are cost-only
-const supStart = src.indexOf('function isSupportFuel(vehicleType, fuelType) {');
-const supEnd = src.indexOf('}', src.indexOf('return vehicleType', supStart)) + 1;
-assert.ok(supStart !== -1 && supEnd > supStart, 'isSupportFuel not found in app.js');
-
-const buildMonthlySummary = new Function(
-    src.slice(supStart, supEnd) + src.slice(start, end) + '\nreturn buildMonthlySummary;'
-)();
+test('monthly summary', async () => {
+const { buildMonthlySummary } = await import('./fuel-cycles.js');
 
 const entries = [
     // Car / CNG: two measured tanks in Sep, one pending in Oct
@@ -79,4 +67,12 @@ assert.strictEqual(sepP.pending, 1);             // petrol is not a pending cycl
 assert.strictEqual(sepP.groups.get('Car|Petrol').support, true);
 assert.strictEqual(sepP.groups.get('Car|CNG').support, false);
 
-console.log('monthly summary: all assertions passed');
+// Fuel burnt over an unknown distance is spend only: not measured, not in the tank
+const withUnknown = buildMonthlySummary(entries.concat([
+    { date: '2026-09-25', vehicleType: 'Car', fuelType: 'CNG', spent: 450, qty: 5, status: 'unmeasured', distanceDriven: null },
+])).find(m => m.key === '2026-09');
+assert.strictEqual(withUnknown.spentUnmeasured, 450);
+assert.strictEqual(withUnknown.spentCompleted, 1200);
+assert.strictEqual(withUnknown.spentPending, 519);
+assert.strictEqual(withUnknown.groups.get('Car|CNG').qtyCompleted, 15);
+});

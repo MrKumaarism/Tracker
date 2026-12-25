@@ -4,6 +4,8 @@ import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager
 import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
 import { buildBackup, readBackup, newerRows, addVehicles } from "./backup.js";
+import { FUELS, fuelUnit, readLog, vehicleKey, linkFills, previewFill, runningCost, buildMonthlySummary } from "./fuel-cycles.js";
+import { VEHICLE_TYPES, iconFor, readSaved, vehicleList, vehicleFromFills, createVehicle, updateVehicle, fuelSetup, logFor } from "./vehicles.js";
 import { initSyncBadge, describeSync, describePrivacy } from "./sync-badge.js";
 
 const firebaseConfig = {
@@ -27,19 +29,6 @@ const dbFirestore = initializeFirestore(app, {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
 });
 
-// Badge icon per vehicle type. Falls back to the car emoji for anything older
-// than this list, e.g. rows imported from a CSV with a type no longer offered.
-const VEHICLE_EMOJI = { Car: '🚗', Bike: '🏍️', Scooty: '🛵' };
-
-// The car runs on CNG and keeps petrol only to start the engine and as a
-// backup when the cylinder runs dry — it never covers meaningful distance, so
-// a km/L figure for it would be fiction. Car petrol is therefore tracked as
-// cost only: no trip distance, no chain, no mileage. Bike and Scooty run on
-// petrol for real and keep full tracking.
-function isSupportFuel(vehicleType, fuelType) {
-    return vehicleType === 'Car' && fuelType === 'Petrol';
-}
-
 /* ═══════════════════════════════════════════════════════
    Fuel Tracker — Application Logic
    Firebase Firestore | CRUD | Export/Import | PWA
@@ -54,6 +43,8 @@ function isSupportFuel(vehicleType, fuelType) {
     const LS_INVENTORY_KEY = 'inventory_purchases';
     const CLOUD_READ_TIMEOUT_MS = 6000;
 
+    // Fuels with a daily city rate. The others are priced by hand.
+    const LIVE_RATE_FUELS = ['Petrol', 'CNG'];
     const DEFAULT_FUEL_CITIES = {
         Petrol: 'noida',
         CNG: 'delhi'
@@ -76,16 +67,13 @@ function isSupportFuel(vehicleType, fuelType) {
         chandigarh: { name: 'Chandigarh', state: 'Punjab / Haryana', petrol: 94.24, cng: 87.70 }
     };
 
-    const DEFAULT_VEHICLES = [
-        { id: 'Car', name: 'Car', type: 'Car', initialOdometer: 0, fuelTypes: ['CNG', 'Petrol'], emoji: '🚗' },
-        { id: 'Bike', name: 'Bike', type: 'Bike', initialOdometer: 0, fuelTypes: ['Petrol'], emoji: '🏍️' },
-        { id: 'Scooty', name: 'Scooty', type: 'Scooty', initialOdometer: 11768, fuelTypes: ['Petrol'], emoji: '🛵' },
-    ];
-
     // ─── State ───
     let db = null;
     let entries = [];
     let vehicles = [];
+    let removedVehicles = [];    // taken off the list by the person, kept so their fills still read the same
+    let vehiclesShown = null;
+    let editingVehicleId = null;
     let userFuelCities = { ...DEFAULT_FUEL_CITIES };
     let liveFuelPrices = null;
     let editingId = null;
@@ -95,7 +83,6 @@ function isSupportFuel(vehicleType, fuelType) {
     let unsubscribeVehiclesSnapshot = null;
     let unsubscribePreferencesSnapshot = null;
     let activeFilter = 'All';
-    let currentFormPrevOdo = null;
 
     // ─── Storage & sync ───
     // Every write goes through `sync.commit`: this device first, then the cloud.
@@ -104,7 +91,7 @@ function isSupportFuel(vehicleType, fuelType) {
         storage: localStorage,
         key: LS_KEY,
         extraKeys: [LS_VEHICLES_KEY, LS_FUEL_CITIES_KEY],
-        derive: (rows) => { entries = rows; migrateEntries(); return entries; },
+        derive: deriveEntries,
     });
     const cloud = cloudList(dbFirestore, 'entries', () => currentUser.uid);
     const sync = createSync({
@@ -123,9 +110,9 @@ function isSupportFuel(vehicleType, fuelType) {
     let citiesSent = null;
     let settingsSync = null;     // do vehicles and cities reach the cloud? null: not known yet
     let renderedRows = null;
-    // Odometer readings worked out while linking fills. Kept beside the entries,
-    // never written into them: they used to overwrite what was typed.
-    let inferredOdometer = new Map();
+    // Odometer at each fill, typed or worked out while linking. Kept beside the
+    // entries, never written into them: it used to overwrite what was typed.
+    let odometerAt = new Map();
 
     // ─── DOM Helpers ───
     const $ = (s) => document.querySelector(s);
@@ -137,7 +124,11 @@ function isSupportFuel(vehicleType, fuelType) {
     const kmInput        = $('#kmDriven');
     const kmLabel        = $('#kmDrivenLabel');
     const kmHint         = $('#kmDrivenHint');
-    const cngOption      = $('#cngOption');
+    const distanceBlock  = $('#distanceBlock');
+    const modeGroup      = $('#modeGroup');
+    const fuelRadioGroup = $('#fuelRadioGroup');
+    const fuelSetupPrompt = $('#fuelSetupPrompt');
+    const fuelCityPicker = $('#fuelCityPicker');
     const priceInput     = $('#fuelPrice');
     const spentInput     = $('#amountSpent');
     const dateInput      = $('#entryDate');
@@ -153,7 +144,7 @@ function isSupportFuel(vehicleType, fuelType) {
     const prefCngRateText    = $('#prefCngRateText');
     const estUnitLabel   = $('#est-unit-label');
     const submitBtn      = $('#submitBtn');
-    const submitBtnText  = $('#submitBtnText');
+    let submitBtnText    = $('#submitBtnText');
     const cancelEditBtn  = $('#cancelEditBtn');
     const deleteEditBtn  = $('#deleteEditBtn');
     const formHeadingText = $('#formHeadingText');
@@ -167,6 +158,7 @@ function isSupportFuel(vehicleType, fuelType) {
     const vehicleForm        = $('#vehicleForm');
     const newVehicleName     = $('#newVehicleName');
     const newVehicleOdometer = $('#newVehicleOdometer');
+    const welcomeCard        = $('#welcomeCard');
     const vehicleRadioGroup  = $('#vehicleRadioGroup');
 
     // Stats
@@ -311,49 +303,45 @@ function isSupportFuel(vehicleType, fuelType) {
         }
     }
 
-    function checkPriceInputDirty() {
-        const fuelRadio = $('input[name="fuelType"]:checked');
-        const fuelType = fuelRadio ? fuelRadio.value : 'Petrol';
-        const cityKey = userFuelCities[fuelType] || (fuelType === 'CNG' ? 'delhi' : 'noida');
-        const liveRate = getLiveRate(fuelType, cityKey);
-        const currentVal = parseFloat(priceInput.value);
+    const selectedFuel = () => $('input[name="fuelType"]:checked')?.value || null;
+    const cityFor = (fuelType) => userFuelCities[fuelType] || DEFAULT_FUEL_CITIES[fuelType];
 
-        if (resetFuelPriceBtn) {
-            const isDirty = !isNaN(currentVal) && Math.abs(currentVal - liveRate) >= 0.01;
-            resetFuelPriceBtn.classList.toggle('hidden', !isDirty);
-        }
+    function checkPriceInputDirty() {
+        const fuelType = selectedFuel();
+        if (!resetFuelPriceBtn) return;
+        const currentVal = parseFloat(priceInput.value);
+        const isDirty = LIVE_RATE_FUELS.includes(fuelType) && !isNaN(currentVal)
+            && Math.abs(currentVal - getLiveRate(fuelType, cityFor(fuelType))) >= 0.01;
+        resetFuelPriceBtn.classList.toggle('hidden', !isDirty);
+    }
+
+    /** A price put in by the app may be refreshed; one that was typed or saved may not. */
+    function setSuggestedPrice(value) {
+        priceInput.value = value;
+        priceInput.dataset.suggested = '1';
     }
 
     function updateLivePriceUI({ forceInput = false } = {}) {
-        const fuelRadio = $('input[name="fuelType"]:checked');
-        const fuelType = fuelRadio ? fuelRadio.value : 'Petrol';
-        const cityKey = userFuelCities[fuelType] || (fuelType === 'CNG' ? 'delhi' : 'noida');
+        const fuelType = selectedFuel();
+        const unit = fuelUnit(fuelType);
+        const hasLiveRate = LIVE_RATE_FUELS.includes(fuelType);
+        const mayReplace = forceInput || priceInput.value === '' || priceInput.dataset.suggested === '1';
 
-        if (fuelCitySelect) {
-            fuelCitySelect.value = cityKey;
-        }
+        if (priceUnitLabel) priceUnitLabel.textContent = `₹/${unit}`;
+        if (fuelCityPicker) fuelCityPicker.classList.toggle('hidden', !hasLiveRate);
 
-        const liveRate = getLiveRate(fuelType, cityKey);
-        const unit = fuelType === 'CNG' ? 'kg' : 'L';
-        const cityName = getCityName(cityKey);
-
-        if (fuelPriceLiveHint) {
-            fuelPriceLiveHint.textContent = `Live ref: ₹${liveRate.toFixed(2)}/${unit} (${cityName})`;
-        }
-
-        if (priceUnitLabel) {
-            priceUnitLabel.textContent = `₹/${unit}`;
-        }
-
-        const currentVal = parseFloat(priceInput.value);
-
-        if (forceInput || isNaN(currentVal) || currentVal === 102 || currentVal === 83 || currentVal === 102.12 || currentVal === 86.98) {
-            priceInput.value = liveRate.toFixed(2);
-            if (resetFuelPriceBtn) resetFuelPriceBtn.classList.add('hidden');
-            calculateLive();
+        if (!hasLiveRate) {
+            if (fuelPriceLiveHint) fuelPriceLiveHint.textContent = fuelType ? `No live rate for ${fuelType}. Enter the price you paid.` : '';
+            if (mayReplace) setSuggestedPrice('');
         } else {
-            checkPriceInputDirty();
+            const cityKey = cityFor(fuelType);
+            const liveRate = getLiveRate(fuelType, cityKey);
+            if (fuelCitySelect) fuelCitySelect.value = cityKey;
+            if (fuelPriceLiveHint) fuelPriceLiveHint.textContent = `Live ref: ₹${liveRate.toFixed(2)}/${unit} (${getCityName(cityKey)})`;
+            if (mayReplace) setSuggestedPrice(liveRate.toFixed(2));
         }
+        checkPriceInputDirty();
+        calculateLive();
     }
 
     async function fetchLiveFuelPrices() {
@@ -374,29 +362,30 @@ function isSupportFuel(vehicleType, fuelType) {
     }
 
     // ─── Vehicle Management ───
-    function loadVehicles() {
+    function savedVehicles() {
         try {
-            const raw = localStorage.getItem(LS_VEHICLES_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                    const scooty = parsed.find(v => v.name.toLowerCase() === 'scooty');
-                    if (scooty && (!scooty.initialOdometer || scooty.initialOdometer === 0)) {
-                        scooty.initialOdometer = 11768;
-                    }
-                    return parsed;
-                }
-            }
+            return readSaved(JSON.parse(localStorage.getItem(LS_VEHICLES_KEY)));
         } catch (e) {
             console.error('Error loading vehicles:', e);
+            return [];
         }
-        return JSON.parse(JSON.stringify(DEFAULT_VEHICLES));
     }
 
-    function saveVehicles(removedName) {
+    const knownVehicles = () => [...vehicles, ...removedVehicles];
+    const keyOf = (entry) => vehicleKey(entry, knownVehicles());
+    const fillsOf = (id) => entries.filter(e => keyOf(e) === id);
+    const findVehicle = (id) => knownVehicles().find(v => v.id === id)
+        || (fillsOf(id).length ? vehicleFromFills(id, fillsOf(id)) : null);
+    const nameOf = (entry) => knownVehicles().find(v => v.id === keyOf(entry))?.name || readLog(entry)?.vehicleName || entry.vehicleType;
+    const iconOf = (entry) => {
+        const vehicle = knownVehicles().find(v => v.id === keyOf(entry));
+        return esc(vehicle?.emoji || iconFor(vehicle?.type || readLog(entry)?.kind || entry.vehicleType));
+    };
+
+    function saveVehicles(removedId) {
         localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
         const removed = store.flag('vehicles')?.removed || [];
-        markVehiclesUnsent(removedName ? [...removed, removedName.toLowerCase()] : removed);
+        markVehiclesUnsent(removedId ? [...removed, removedId.toLowerCase()] : removed);
         pushVehicles();
     }
 
@@ -437,232 +426,244 @@ function isSupportFuel(vehicleType, fuelType) {
         const flag = store.flag('vehicles');
         if (flag) {
             if (fromCache || hasPendingWrites) return;
-            const have = new Set(vehicles.map(v => v.name.toLowerCase()));
-            vehicles = [...vehicles, ...cloud.filter(v => !have.has(v.name.toLowerCase()) && !flag.removed.includes(v.name.toLowerCase()))];
+            const have = new Set(vehicles.map(v => v.id.toLowerCase()));
+            vehicles = [...vehicles, ...readSaved(cloud).filter(v => !have.has(v.id.toLowerCase()) && !flag.removed.includes(v.id.toLowerCase()))];
         } else if (cloud.length) {
-            vehicles = cloud;
+            vehicles = readSaved(cloud);
             if (vehiclesLive) store.setFlag('vehiclesSynced', true);
         } else return;
 
         localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
         pushVehicles();
-        renderVehiclesUI();
         store.refresh();
+        renderVehiclesUI();
         render();
     }
 
-    function getVehicle(nameOrType) {
-        if (!nameOrType) return null;
-        return vehicles.find(v => (v.name && v.name.toLowerCase() === nameOrType.toLowerCase()) || 
-                                  (v.type && v.type.toLowerCase() === nameOrType.toLowerCase())) || null;
-    }
-
-    function renderVehiclesUI() {
-        const groupEl = vehicleRadioGroup || $('#vehicleRadioGroup');
-        if (!groupEl) return;
-
-        if (!vehicles || vehicles.length === 0) {
-            groupEl.innerHTML = `
+    /** `select`: vehicle to choose. Otherwise the current one stays, else the last one used. */
+    function renderVehiclesUI({ select } = {}) {
+        vehiclesShown = JSON.stringify(vehicles);
+        renderFilters();
+        if (vehicles.length === 0) {
+            vehicleRadioGroup.innerHTML = `
                 <button type="button" id="inlineAddVehicleBtn" class="w-full py-sm px-md border-2 border-dashed border-primary/50 rounded-xl text-primary font-bold text-xs flex items-center justify-center gap-xs hover:bg-primary/10 transition-colors cursor-pointer">
                     <span class="material-symbols-outlined text-[18px]">add_circle</span> Add your vehicle
                 </button>
             `;
-            const inlineBtn = $('#inlineAddVehicleBtn');
-            if (inlineBtn) {
-                inlineBtn.onclick = openVehicleModalDialog;
-            }
+            $('#inlineAddVehicleBtn').onclick = () => openVehicleModalDialog();
+            renderFuelOptions();
             return;
         }
 
-        const currentChecked = $('input[name="vehicleType"]:checked')?.value;
+        const edited = editedEntry();
+        const latest = entries.reduce((a, b) => (!a || b.createdAt > a.createdAt ? b : a), null);
+        const wanted = [select, $('input[name="vehicleType"]:checked')?.value, edited ? null : latest && keyOf(latest), edited ? null : vehicles[0].id];
+        const chosen = wanted.find(id => id && vehicles.some(v => v.id === id));
 
-        groupEl.innerHTML = vehicles.map(v => {
-            const icon = v.emoji || VEHICLE_EMOJI[v.type] || VEHICLE_EMOJI[v.name] || '🚗';
-            const isChecked = (currentChecked && (v.name === currentChecked || v.type === currentChecked)) ? 'checked' : '';
-            return `<label class="flex-1 min-w-[95px] cursor-pointer">
-                <input type="radio" name="vehicleType" value="${esc(v.name)}" ${isChecked} class="peer sr-only">
-                <div class="px-md py-sm border border-outline text-center text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary transition-all font-bold flex flex-col items-center justify-center gap-[2px] rounded-lg">
-                    <div class="flex items-center justify-center gap-xs min-w-0">
-                        <span class="text-base shrink-0">${icon}</span>
+        vehicleRadioGroup.innerHTML = vehicles.map(v => `<label class="flex-1 min-w-[95px] cursor-pointer">
+                <input type="radio" name="vehicleType" value="${esc(v.id)}" ${v.id === chosen ? 'checked' : ''} class="peer sr-only">
+                <div class="px-md py-sm border border-outline text-center text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold flex flex-col items-center justify-center gap-[2px] rounded-lg">
+                    <div class="flex items-center justify-center gap-xs min-w-0 max-w-full">
+                        <span class="text-base shrink-0">${esc(v.emoji || iconFor(v.type))}</span>
                         <span class="text-sm font-bold truncate">${esc(v.name)}</span>
                     </div>
                     <span class="text-[10px] font-semibold uppercase tracking-wider opacity-80">${esc(v.type || 'Vehicle')}</span>
                 </div>
-            </label>`;
-        }).join('');
-
-        const editedVehicle = editedEntry()?.vehicleType;
-        const editingRemovedVehicle = editedVehicle && !vehicles.some(v => v.name === editedVehicle);
-        if (!editingRemovedVehicle && !groupEl.querySelector('input[name="vehicleType"]:checked')) {
-            const firstRadio = groupEl.querySelector('input[name="vehicleType"]');
-            if (firstRadio) firstRadio.checked = true;
-        }
-
-        $$('input[name="vehicleType"]').forEach(radio => {
-            radio.addEventListener('change', () => {
-                if (!editingId) {
-                    kmInput.value = '';
-                    kmInput.dataset.prefilledPrefix = '';
-                }
-                syncFuelTypeForVehicle();
-                calculateLive();
-            });
-        });
-
-        if (historyFilters) {
-            const existingPills = new Set(Array.from($$('.filter-pill')).map(p => p.dataset.filter));
-            vehicles.forEach(v => {
-                VEHICLE_EMOJI[v.name] = v.emoji || VEHICLE_EMOJI[v.type] || '🚗';
-                if (!existingPills.has(v.name)) {
-                    const btn = document.createElement('button');
-                    btn.className = 'filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap';
-                    btn.dataset.filter = v.name;
-                    btn.textContent = `${VEHICLE_EMOJI[v.name]} ${v.name}`;
-                    historyFilters.appendChild(btn);
-                }
-            });
-        }
+            </label>`).join('');
+        renderFuelOptions({ keepFuel: true });
     }
 
-    function openVehicleModalDialog() {
-        if (!vehicleModal) return;
-        if (vehicleForm) vehicleForm.reset();
-        if (newVehicleOdometer) newVehicleOdometer.value = '0';
+    /** One pill per fuel and vehicle that has fills, plus the current vehicles. */
+    function renderFilters() {
+        const fuels = FUELS.filter(f => entries.some(e => e.fuelType === f) || vehicles.some(v => v.fuelTypes?.includes(f)));
+        const inHistory = new Map(entries.map(e => [keyOf(e), `${iconOf(e)} ${esc(nameOf(e))}`]));
+        const cars = new Map([...vehicles.map(v => [v.id, `${esc(v.emoji || iconFor(v.type))} ${esc(v.name)}`]), ...inHistory]);
+        const pills = [['All', 'All'], ...fuels.map(f => [`fuel:${f}`, f]), ...[...cars].map(([id, label]) => [`vehicle:${id}`, label])];
+        if (!pills.some(([key]) => key === activeFilter)) activeFilter = 'All';
+        historyFilters.innerHTML = pills.map(([key, label]) => `<button type="button" class="filter-pill ${key === activeFilter ? 'active' : ''} px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="${esc(key)}">${label}</button>`).join('');
+    }
+
+    // ─── Add / edit vehicle ───
+    const pick = (name, value) => $$(`input[name="${name}"]`).forEach((radio) => { radio.checked = radio.value === value; });
+    const picked = (name) => $(`input[name="${name}"]:checked`)?.value || null;
+
+    /** Without a vehicle this adds one; with one it edits it. */
+    function openVehicleModalDialog(vehicle = null) {
+        editingVehicleId = vehicle?.id || null;
+        vehicleForm.reset();
+        $('#vehicleModalTitle').textContent = vehicle ? 'Edit Vehicle' : 'Add Vehicle';
+        $('#vehicleEditNote').classList.toggle('hidden', !vehicle);
+        if (vehicle) {
+            const setup = fuelSetup(vehicle, fillsOf(vehicle.id));
+            newVehicleName.value = vehicle.name;
+            newVehicleOdometer.value = vehicle.initialOdometer ?? '';
+            pick('newVehicleType', VEHICLE_TYPES[vehicle.type] ? vehicle.type : 'Other');
+            pick('newVehicleCondition', vehicle.condition);
+            pick('newPrimaryFuel', setup.primary);
+            pick('newAdditionalFuel', setup.additional || '');
+            pick('newDistanceMode', vehicle.distanceMode || '');
+        }
+        paintVehicleForm();
         vehicleModal.classList.remove('hidden');
-        if (newVehicleName) setTimeout(() => newVehicleName.focus(), 50);
+        setTimeout(() => newVehicleName.focus(), 50);
     }
 
     function closeVehicleModalDialog() {
-        if (!vehicleModal) return;
         vehicleModal.classList.add('hidden');
+    }
+
+    function paintVehicleForm() {
+        const condition = picked('newVehicleCondition');
+        $('#newVehicleOdometerHint').textContent = condition === 'used'
+            ? 'Enter what the odometer shows now. Kilometres before today are not counted as yours. Leave it empty if you do not know.'
+            : 'Usually 0. Change it if the vehicle already had some delivery kilometres.';
+        // A vehicle cannot have its main fuel as the additional one too.
+        const primary = picked('newPrimaryFuel');
+        $$('input[name="newAdditionalFuel"]').forEach((radio) => { radio.disabled = Boolean(radio.value) && radio.value === primary; });
+        if (picked('newAdditionalFuel') === primary) pick('newAdditionalFuel', '');
+    }
+
+    function onConditionChange() {
+        const isUsed = picked('newVehicleCondition') === 'used';
+        if (isUsed && newVehicleOdometer.value === '0') newVehicleOdometer.value = '';
+        if (!isUsed && newVehicleOdometer.value === '') newVehicleOdometer.value = '0';
+        paintVehicleForm();
     }
 
     function handleSaveVehicle(e) {
         e.preventDefault();
-        const name = newVehicleName ? newVehicleName.value.trim() : '';
-        const typeRadio = $('input[name="newVehicleType"]:checked');
-        const type = typeRadio ? typeRadio.value : 'Scooty';
-        const initialOdo = newVehicleOdometer ? (parseFloat(newVehicleOdometer.value) || 0) : 0;
+        const edited = editingVehicleId && vehicles.find(v => v.id === editingVehicleId);
+        const primaryFuel = picked('newPrimaryFuel');
+        const condition = picked('newVehicleCondition');
+        const typedStart = parseFloat(newVehicleOdometer.value);
+        if (!condition && !edited) { showToast('Choose new or second-hand'); return; }
+        if (!primaryFuel) { showToast('Choose the main fuel'); return; }
+        if (typedStart < 0) { showToast('The odometer cannot be below 0'); return; }
 
-        if (!name) {
-            showToast('Please enter a vehicle name');
+        const input = {
+            name: newVehicleName.value.trim(),
+            type: picked('newVehicleType'),
+            condition: condition || undefined,
+            // Not knowing it is fine; making one up is not.
+            initialOdometer: isNaN(typedStart) ? null : typedStart,
+            primaryFuel,
+            additionalFuel: picked('newAdditionalFuel') || null,
+            distanceMode: picked('newDistanceMode') || null,
+        };
+        const vehicle = edited
+            ? updateVehicle(edited, input)
+            : createVehicle(input, knownVehicles(), entries, `v-${generateId()}`);
+        const before = vehicles;
+        try {
+            vehicles = edited ? vehicles.map(v => (v === edited ? vehicle : v)) : [...vehicles, vehicle];
+            saveVehicles();
+        } catch (err) {
+            vehicles = before;
+            console.error('Vehicle not saved:', err);
+            showToast('Vehicle not saved: storage is full');
             return;
         }
-
-        const existingIdx = vehicles.findIndex(v => v.name.toLowerCase() === name.toLowerCase());
-        const emojiMap = { Car: '🚗', Bike: '🏍️', Scooty: '🛵' };
-        const emoji = emojiMap[type] || '🚗';
-
-        const vehicleObj = {
-            id: name,
-            name,
-            type,
-            initialOdometer: initialOdo,
-            fuelTypes: type === 'Car' ? ['CNG', 'Petrol'] : ['Petrol'],
-            emoji,
-        };
-
-        if (existingIdx !== -1) {
-            vehicles[existingIdx] = vehicleObj;
-            showToast(`Updated ${name} (${type})`);
-        } else {
-            const hasDefaultOnly = vehicles.length > 0 && vehicles.every(v => ['car', 'bike', 'scooty'].includes(v.name.toLowerCase()));
-            const defaultsUsed = vehicles.some(v => entries.some(entry => entry.vehicleType && entry.vehicleType.toLowerCase() === v.name.toLowerCase()));
-            if (hasDefaultOnly && !defaultsUsed) {
-                vehicles = [vehicleObj];
-            } else {
-                vehicles.push(vehicleObj);
-            }
-            showToast(`Added ${name} (${type})`);
-        }
-
-        saveVehicles();
-        renderVehiclesUI();
-
-        const newRadio = $(`input[name="vehicleType"][value="${name}"]`);
-        if (newRadio) {
-            newRadio.checked = true;
-            syncFuelTypeForVehicle();
-            calculateLive();
-        }
-
         store.refresh();
+        if (!editingId) kmInput.value = '';
+        renderVehiclesUI({ select: editingId ? undefined : vehicle.id });
+        if (!editingId) renderFuelOptions();
         render();
         closeVehicleModalDialog();
+        showToast(`${edited ? 'Updated' : 'Added'} ${vehicle.name}`);
     }
 
-    function deleteVehicle(name) {
-        if (!name) return;
+    function deleteVehicle(id) {
+        const v = vehicles.find(x => x.id === id);
+        if (!v) return;
         if (vehicles.length <= 1) {
             showToast('You must have at least one vehicle');
             return;
         }
 
-        const v = vehicles.find(x => x.name.toLowerCase() === name.toLowerCase());
-        if (!v) return;
-
-        const count = entries.filter(e => e.vehicleType && e.vehicleType.toLowerCase() === name.toLowerCase()).length;
-        const countMsg = count > 0 
-            ? ` (${count} existing fuel ${count === 1 ? 'entry' : 'entries'} will remain safe in your history)` 
+        const count = fillsOf(id).length;
+        const countMsg = count > 0
+            ? ` (${count} existing fuel ${count === 1 ? 'entry' : 'entries'} will remain safe in your history)`
             : '';
 
         showConfirm(`Delete vehicle "${v.name}"?${countMsg} This will remove it from your vehicle options.`, () => {
-            vehicles = vehicles.filter(x => x.name.toLowerCase() !== name.toLowerCase());
-            saveVehicles(v.name);
-            renderVehiclesUI();
-            renderManageVehiclesUI();
-
-            const checkedVeh = $('input[name="vehicleType"]:checked');
-            if (!checkedVeh || checkedVeh.value.toLowerCase() === name.toLowerCase()) {
-                const firstRadio = $('input[name="vehicleType"]');
-                if (firstRadio) {
-                    firstRadio.checked = true;
-                    syncFuelTypeForVehicle();
-                    calculateLive();
-                }
-            }
-
+            store.setFlag('removedVehicles', [...removedVehicles.filter(x => x.id !== id), v]);
+            vehicles = vehicles.filter(x => x.id !== id);
+            saveVehicles(id);
             store.refresh();
+            renderVehiclesUI();
             render();
             showToast(`Vehicle "${v.name}" deleted`);
         });
     }
 
+    /** Put a deleted vehicle, or one known only from its fills, back on the list. */
+    function addVehicleBack(id) {
+        const vehicle = findVehicle(id);
+        if (!vehicle) return;
+        store.setFlag('removedVehicles', removedVehicles.filter(v => v.id !== id));
+        const flag = store.flag('vehicles');
+        if (flag) store.setFlag('vehicles', { ...flag, removed: flag.removed.filter(r => r !== id.toLowerCase()) });
+        vehicles = [...vehicles, vehicle];
+        saveVehicles();
+        store.refresh();
+        renderVehiclesUI();
+        render();
+        showToast(`${vehicle.name} is back on your list`);
+    }
+
+    const MODE_NAMES = { trip: 'Trip meter', odometer: 'Odometer' };
+
+    function vehicleDetails(v) {
+        const fills = fillsOf(v.id);
+        const { primary, additional } = fuelSetup(v, fills);
+        const cost = runningCost(fills);
+        const parts = [
+            v.type || 'Vehicle',
+            primary && (additional ? `${primary} + ${additional}` : primary),
+            MODE_NAMES[v.distanceMode],
+            typeof v.initialOdometer === 'number' ? `Start: ${formatNumber(v.initialOdometer)} km` : 'Start: not known',
+            `${fills.length} ${fills.length === 1 ? 'fill' : 'fills'} logged`,
+        ].filter(Boolean).map(esc).join(' · ');
+        const withExtra = cost?.extraSpent > 0
+            ? `<span class="text-[11px] text-on-surface-variant">₹${cost.perKm.toFixed(2)}/km on ${esc(primary)}, about ₹${cost.combinedPerKm.toFixed(2)}/km with the additional fuel (estimate)</span>`
+            : '';
+        return `<span class="text-[11px] text-on-surface-variant">${parts}</span>${withExtra}`;
+    }
+
     function renderManageVehiclesUI() {
         const listEl = $('#manageVehiclesList');
-        if (!listEl) return;
-
-        if (vehicles.length === 0) {
-            listEl.innerHTML = `<p class="text-sm text-on-surface-variant italic py-xs">No vehicles registered.</p>`;
-            return;
-        }
-
-        listEl.innerHTML = vehicles.map(v => {
-            const icon = v.emoji || VEHICLE_EMOJI[v.type] || VEHICLE_EMOJI[v.name] || '🚗';
-            const count = entries.filter(e => e.vehicleType && e.vehicleType.toLowerCase() === v.name.toLowerCase()).length;
-            const entryText = `${count} ${count === 1 ? 'fill' : 'fills'} logged`;
-            return `<div class="flex items-center justify-between p-sm px-md rounded-xl bg-surface-container border border-outline-variant/30">
+        const button = (action, id, icon, label, hover) => `<button type="button" class="p-xs text-on-surface-variant ${hover} rounded-lg transition-colors cursor-pointer shrink-0" data-action="${action}" data-vehicle="${esc(id)}" title="${esc(label)}" aria-label="${esc(label)}">
+                    <span class="material-symbols-outlined text-[20px]">${icon}</span>
+                </button>`;
+        const row = (v, buttons, note = '') => `<div class="flex items-center justify-between p-sm px-md rounded-xl bg-surface-container border border-outline-variant/30">
                 <div class="flex items-center gap-md min-w-0">
-                    <span class="text-2xl shrink-0">${icon}</span>
+                    <span class="text-2xl shrink-0">${esc(v.emoji || iconFor(v.type))}</span>
                     <div class="flex flex-col min-w-0">
-                        <span class="text-sm font-bold text-on-surface truncate">${esc(v.name)}</span>
-                        <span class="text-[11px] text-on-surface-variant truncate">
-                            Type: ${esc(v.type)} · Start: ${formatNumber(v.initialOdometer || 0)} km · ${entryText}
-                        </span>
+                        <span class="text-sm font-bold text-on-surface truncate">${esc(v.name)}${note}</span>
+                        ${vehicleDetails(v)}
                     </div>
                 </div>
-                <button class="p-xs text-on-surface-variant hover:text-error hover:bg-error/10 rounded-lg transition-colors cursor-pointer delete-veh-btn shrink-0 ml-sm" data-veh-name="${esc(v.name)}" title="Delete ${esc(v.name)}" aria-label="Delete ${esc(v.name)}">
-                    <span class="material-symbols-outlined text-[20px]">delete</span>
-                </button>
+                <div class="flex shrink-0 ml-sm">${buttons}</div>
             </div>`;
-        }).join('');
 
-        listEl.querySelectorAll('.delete-veh-btn').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                deleteVehicle(btn.dataset.vehName);
-            });
-        });
+        const own = vehicles.map(v => row(v,
+            button('edit', v.id, 'edit', `Edit ${v.name}`, 'hover:text-primary hover:bg-primary/10')
+            + button('delete', v.id, 'delete', `Delete ${v.name}`, 'hover:text-error hover:bg-error/10')));
+        const historyOnly = [...new Set(entries.map(keyOf))].filter(id => !vehicles.some(v => v.id === id)).map(findVehicle);
+        const past = historyOnly.map(v => row(v,
+            button('restore', v.id, 'undo', `Add ${v.name} back`, 'hover:text-primary hover:bg-primary/10'),
+            ' <span class="font-normal text-on-surface-variant">(history only)</span>'));
+        listEl.innerHTML = [...own, ...past].join('')
+            || '<p class="text-sm text-on-surface-variant italic py-xs">No vehicles registered.</p>';
+    }
+
+    function onManageVehicle(e) {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = btn.dataset.vehicle;
+        if (btn.dataset.action === 'edit') openVehicleModalDialog(vehicles.find(v => v.id === id));
+        else if (btn.dataset.action === 'delete') deleteVehicle(id);
+        else addVehicleBack(id);
     }
 
     // ═══════════════════════════════════════════════════════
@@ -670,16 +671,14 @@ function isSupportFuel(vehicleType, fuelType) {
     // ═══════════════════════════════════════════════════════
     async function init() {
         userFuelCities = loadUserFuelCities();
-        vehicles = loadVehicles();
         store.refresh();
         populateCityDropdowns();
         syncPreferencesUI();
+        setDefaultDate();
         renderVehiclesUI();
         initSyncStatus();
-        setDefaultDate();
         bindEvents();
         initNavigation();
-        syncFuelTypeForVehicle({ resetPrice: false });
         render();
 
         // Fetch live fuel rates in background
@@ -697,44 +696,15 @@ function isSupportFuel(vehicleType, fuelType) {
         dateInput.value = `${yyyy}-${mm}-${dd}`;
     }
 
-    // ─── Migrate old entry format ───
-    function migrateEntries() {
-        entries = entries.map(e => {
-            // Old format used 'cost' instead of 'spent'
-            if (e.cost !== undefined && e.spent === undefined) {
-                e.spent = e.cost;
-                delete e.cost;
-            }
-            if (!e.id) e.id = generateId();
-            // Ensure spent is a valid number
-            if (typeof e.spent !== 'number' || isNaN(e.spent)) e.spent = 0;
-            if (typeof e.km !== 'number' || isNaN(e.km)) e.km = 0;
-            // Derive missing fields
-            if (!e.price && e.spent && e.qty) e.price = +(e.spent / e.qty).toFixed(2);
-            if (!e.price) e.price = e.fuelType === 'CNG' ? 83 : 102;
-            if (!e.qty && e.price > 0) e.qty = +(e.spent / e.price).toFixed(3);
-            if (!e.unit) e.unit = e.fuelType === 'CNG' ? 'km/kg' : 'km/L';
-            if (!e.createdAt) e.createdAt = Date.now();
-            if (!e.updatedAt) e.updatedAt = e.createdAt;
-            if (e.tripEntered === undefined) {
-                e.tripEntered = e.km;
-            }
-            // For any vehicle with odometer reading entered
-            const veh = getVehicle(e.vehicleType);
-            const initialOdo = (veh && typeof veh.initialOdometer === 'number') ? veh.initialOdometer : (e.vehicleType === 'Scooty' ? 11768 : 0);
-            if (!e.odometer) {
-                if (initialOdo > 0 && e.tripEntered >= initialOdo) {
-                    e.odometer = e.tripEntered;
-                } else if (e.tripEntered >= 500) {
-                    e.odometer = e.tripEntered;
-                } else if (e.km >= 500) {
-                    e.odometer = e.km;
-                }
-            }
-            return e;
-        });
-        
-        recalculateChainsLocal();
+    /** Everything worked out from the stored rows: whose they are and how far they went. */
+    function deriveEntries(rows) {
+        const complete = rows.map(r => (r.id ? r : { ...r, id: generateId() }));
+        removedVehicles = store.flag('removedVehicles') || [];
+        vehicles = vehicleList(savedVehicles(), complete, removedVehicles.map(v => v.id));
+        const linked = linkFills(complete, knownVehicles());
+        entries = linked.entries;
+        odometerAt = linked.odometer;
+        return entries;
     }
 
     // ═══════════════════════════════════════════════════════
@@ -773,12 +743,10 @@ function isSupportFuel(vehicleType, fuelType) {
     function showLocalData() {
         if (editingId) resetForm();
         userFuelCities = loadUserFuelCities();
-        vehicles = loadVehicles();
         store.refresh();
         populateCityDropdowns();
         syncPreferencesUI();
         renderVehiclesUI();
-        updateLivePriceUI();
         render();
         paintSyncBadge();
     }
@@ -791,12 +759,14 @@ function isSupportFuel(vehicleType, fuelType) {
         } else if (event.type === 'rows') {
             // Snapshots also arrive when only the connection state changed.
             const now = JSON.stringify(entries);
+            if (JSON.stringify(vehicles) !== vehiclesShown) renderVehiclesUI();
             if (now !== renderedRows) render();
             renderedRows = now;
             if (event.adopted) showToast(`Syncing ${event.adopted} ${event.adopted === 1 ? 'entry' : 'entries'} saved on this device`);
             else if (event.replaced) showToast(`${event.replaced} ${event.replaced === 1 ? 'entry has' : 'entries have'} a newer version from another device`);
         }
         paintSyncBadge();
+        paintWelcome();
         if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
     }
 
@@ -878,103 +848,12 @@ function isSupportFuel(vehicleType, fuelType) {
         loadFirestoreData();
     }
 
-    /** The reading typed for this fill, else one inferred from its neighbours, else 0. */
+    /** The odometer reading to show for a fill. A trip-meter fill has none to show. */
     function odometerOf(entry) {
-        return entry.odometer > 0 ? entry.odometer : (inferredOdometer.get(entry.id) || 0);
+        const log = readLog(entry);
+        return log && log.mode !== 'odometer' ? 0 : odometerAt.get(entry.id) || 0;
     }
 
-    function recalculateChainsLocal() {
-        inferredOdometer = new Map();
-        const groups = {};
-        entries.forEach(e => {
-            const key = e.vehicleType + '_' + e.fuelType;
-            if (!groups[key]) groups[key] = [];
-            groups[key].push(e);
-        });
-
-        const updatedEntries = [];
-
-        for (const key in groups) {
-            const group = groups[key];
-            group.sort((a, b) => {
-                const dc = a.date.localeCompare(b.date);
-                return dc !== 0 ? dc : a.createdAt - b.createdAt;
-            });
-
-            const vehicleType = group[0]?.vehicleType;
-            const veh = getVehicle(vehicleType);
-            const initialOdo = (veh && typeof veh.initialOdometer === 'number') ? veh.initialOdometer : (vehicleType === 'Scooty' ? 11768 : 0);
-
-            for (let i = 0; i < group.length; i++) {
-                const entry = group[i];
-                entry.qty = +(entry.spent / entry.price).toFixed(3);
-                
-                if (isSupportFuel(entry.vehicleType, entry.fuelType)) {
-                    entry.tripEntered = 0;
-                    entry.distanceDriven = null;
-                    entry.mileage = null;
-                    entry.costPerKm = null;
-                    entry.status = 'support';
-                    updatedEntries.push(entry);
-                    continue;
-                }
-
-                if (i + 1 < group.length) {
-                    const nextEntry = group[i + 1];
-                    const nextKm = odometerOf(nextEntry) || nextEntry.tripEntered || 0;
-
-                    // Determine starting odometer for cycle i
-                    let startOdo = null;
-                    if (odometerOf(entry)) {
-                        startOdo = odometerOf(entry);
-                    } else if (i === 0 && initialOdo > 0) {
-                        startOdo = initialOdo;
-                    } else if (i > 0) {
-                        const prevE = group[i - 1];
-                        if (odometerOf(prevE)) {
-                            startOdo = odometerOf(prevE);
-                            // This fill came after its own trip, so the clock had
-                            // moved on by then. Without this the trip is counted
-                            // twice. Small numbers may be trips themselves.
-                            const reading = startOdo + (entry.tripEntered || 0);
-                            const isRealOdometer = startOdo >= 500 || (initialOdo > 0 && startOdo >= initialOdo);
-                            if (isRealOdometer && nextKm >= reading) startOdo = reading;
-                        } else if (prevE.tripEntered !== undefined && prevE.tripEntered >= 500) {
-                            startOdo = prevE.tripEntered;
-                        } else if (initialOdo > 0 && prevE.tripEntered >= initialOdo) {
-                            startOdo = prevE.tripEntered;
-                        }
-                    }
-
-                    // If nextKm is an odometer reading >= startOdo:
-                    if (startOdo !== null && nextKm >= startOdo) {
-                        entry.distanceDriven = +(nextKm - startOdo).toFixed(1);
-                        if (!odometerOf(entry)) inferredOdometer.set(entry.id, startOdo);
-                        if (!odometerOf(nextEntry)) inferredOdometer.set(nextEntry.id, nextKm);
-                    } else {
-                        entry.distanceDriven = nextEntry.tripEntered || 0;
-                    }
-
-                    if (entry.qty > 0 && entry.distanceDriven > 0) {
-                        entry.mileage = +(entry.distanceDriven / entry.qty).toFixed(2);
-                        entry.costPerKm = +(entry.spent / entry.distanceDriven).toFixed(2);
-                    } else {
-                        entry.mileage = null;
-                        entry.costPerKm = null;
-                    }
-                    entry.status = 'completed';
-                } else {
-                    entry.distanceDriven = null;
-                    entry.mileage = null;
-                    entry.costPerKm = null;
-                    entry.status = 'pending';
-                }
-                updatedEntries.push(entry);
-            }
-        }
-        entries = updatedEntries;
-    }
-    
     // ═══════════════════════════════════════════════════════
     //  NAVIGATION
     // ═══════════════════════════════════════════════════════
@@ -1037,6 +916,7 @@ function isSupportFuel(vehicleType, fuelType) {
             calculateLive();
         });
         priceInput.addEventListener('input', () => {
+            priceInput.dataset.suggested = '';
             checkPriceInputDirty();
             calculateLive();
         });
@@ -1046,9 +926,8 @@ function isSupportFuel(vehicleType, fuelType) {
         if (resetFuelPriceBtn) {
             resetFuelPriceBtn.addEventListener('click', () => {
                 updateLivePriceUI({ forceInput: true });
-                const fuelType = $('input[name="fuelType"]:checked')?.value || 'Petrol';
-                const cityKey = userFuelCities[fuelType] || (fuelType === 'CNG' ? 'delhi' : 'noida');
-                const liveRate = getLiveRate(fuelType, cityKey);
+                const fuelType = selectedFuel();
+                const liveRate = getLiveRate(fuelType, cityFor(fuelType));
                 showToast(`Price reset to live ${fuelType} rate (₹${liveRate.toFixed(2)})`);
             });
         }
@@ -1056,7 +935,7 @@ function isSupportFuel(vehicleType, fuelType) {
         if (fuelCitySelect) {
             fuelCitySelect.addEventListener('change', (e) => {
                 const newCity = e.target.value;
-                const fuelType = $('input[name="fuelType"]:checked')?.value || 'Petrol';
+                const fuelType = selectedFuel();
                 userFuelCities[fuelType] = newCity;
                 saveUserFuelCities();
                 syncPreferencesUI();
@@ -1089,22 +968,18 @@ function isSupportFuel(vehicleType, fuelType) {
             });
         }
 
-        // Fuel type change → update live price + unit labels
-        $$('input[name="fuelType"]').forEach(radio => {
-            radio.addEventListener('change', () => {
-                updateLivePriceUI({ forceInput: true });
-            });
+        fuelRadioGroup.addEventListener('change', () => updateLivePriceUI({ forceInput: true }));
+        vehicleRadioGroup.addEventListener('change', () => {
+            if (!editingId) clearReading();
+            renderFuelOptions();
         });
-        
-        $$('input[name="vehicleType"]').forEach(radio => {
-            radio.addEventListener('change', () => {
-                if (!editingId) {
-                    kmInput.value = '';
-                    kmInput.dataset.prefilledPrefix = '';
-                }
-                syncFuelTypeForVehicle();
-                calculateLive();
-            });
+        modeGroup.addEventListener('change', () => {
+            if (!editingId) clearReading();
+            calculateLive();
+        });
+        fuelSetupPrompt.addEventListener('click', (e) => {
+            const btn = e.target.closest('button[data-fuel]');
+            if (btn) chooseMainFuel(btn.dataset.fuel);
         });
 
         // History filters
@@ -1132,223 +1007,212 @@ function isSupportFuel(vehicleType, fuelType) {
         confirmNo.addEventListener('click', () => confirmOverlay.classList.add('hidden'));
 
         // Vehicle Modal events
-        if (openAddVehicleBtn) openAddVehicleBtn.addEventListener('click', openVehicleModalDialog);
-        if (closeVehicleModal) closeVehicleModal.addEventListener('click', closeVehicleModalDialog);
-        if (cancelVehicleBtn) cancelVehicleBtn.addEventListener('click', closeVehicleModalDialog);
-        if (vehicleForm) vehicleForm.addEventListener('submit', handleSaveVehicle);
+        openAddVehicleBtn.addEventListener('click', () => openVehicleModalDialog());
+        closeVehicleModal.addEventListener('click', closeVehicleModalDialog);
+        cancelVehicleBtn.addEventListener('click', closeVehicleModalDialog);
+        vehicleForm.addEventListener('submit', handleSaveVehicle);
+        $$('input[name="newVehicleCondition"]').forEach(r => r.addEventListener('change', onConditionChange));
+        $$('input[name="newPrimaryFuel"]').forEach(r => r.addEventListener('change', paintVehicleForm));
+        $('#manageVehiclesList').addEventListener('click', onManageVehicle);
+        $('#welcomeAddBtn').addEventListener('click', () => openVehicleModalDialog());
+        $('#welcomeSignInBtn').addEventListener('click', handleLoginClick);
     }
 
-    // Only vehicles with CNG enabled (or Car) run on CNG. Two-wheelers are petrol-only,
-    // so selecting them forces Petrol and locks CNG out.
-    function syncFuelTypeForVehicle({ resetPrice = true } = {}) {
-        const vehRadio    = $('input[name="vehicleType"]:checked');
-        const cngRadio    = $('input[name="fuelType"][value="CNG"]');
-        const petrolRadio = $('input[name="fuelType"][value="Petrol"]');
-        if (!vehRadio || !cngRadio || !petrolRadio) return;
-
-        const veh = getVehicle(vehRadio.value);
-        const cngAllowed = veh ? (veh.type === 'Car' || (veh.fuelTypes && veh.fuelTypes.includes('CNG'))) : vehRadio.value === 'Car';
-        cngRadio.disabled = !cngAllowed;
-        if (cngOption) cngOption.classList.toggle('cursor-pointer', cngAllowed);
-
-        if (!cngAllowed && cngRadio.checked) {
-            petrolRadio.checked = true;
-        }
-
-        updateLivePriceUI({ forceInput: resetPrice });
-    }
-
-    // Trip distance is always "how far the PREVIOUS tank took you". On the very
-    // first fill of a vehicle+fuel combo there is no previous tank, so the field
-    // has nothing to measure. For second-hand or odometer-tracked vehicles, it
-    // records the baseline odometer reading.
     /** The entry open in the form, or undefined when logging a new one. */
     function editedEntry() {
         return editingId ? entries.find(en => en.id === editingId) : undefined;
     }
 
+    function clearReading() {
+        kmInput.value = '';
+        kmInput.dataset.prefilledPrefix = '';
+    }
+
     /** Selected vehicle; an edited fill keeps its own when that vehicle was deleted. */
     function formVehicle() {
-        return $('input[name="vehicleType"]:checked')?.value || editedEntry()?.vehicleType || null;
+        const edited = editedEntry();
+        const id = $('input[name="vehicleType"]:checked')?.value || (edited && keyOf(edited));
+        return id ? findVehicle(id) : null;
     }
 
-    /** What was originally typed, if the form still describes the same vehicle and fuel. */
-    function originalReading() {
-        const original = editedEntry();
-        const fuel = $('input[name="fuelType"]:checked')?.value;
-        return original && original.vehicleType === formVehicle() && original.fuelType === fuel ? original.km : null;
-    }
+    /** Offer the fuels this vehicle runs on, and its usual way of measuring distance. */
+    function renderFuelOptions({ keepFuel = false } = {}) {
+        const vehicle = formVehicle();
+        const edited = editedEntry();
+        const setup = vehicle ? fuelSetup(vehicle, fillsOf(vehicle.id)) : { primary: null, additional: null, options: [] };
+        const known = setup.primary ? [setup.primary, setup.additional] : setup.options;
+        const isOwn = edited && vehicle && keyOf(edited) === vehicle.id;
+        const fuels = [...new Set([...known, isOwn && edited.fuelType].filter(Boolean))];
+        const current = selectedFuel();
+        const chosen = (keepFuel && fuels.includes(current) && current) || (isOwn && edited.fuelType) || setup.primary || fuels[0];
+        const caption = (fuel) => {
+            if (fuels.length < 2 || !setup.primary) return '';
+            return `<span class="block text-[10px] font-semibold uppercase tracking-wider opacity-80">${fuel === setup.primary ? 'Main' : 'Additional'}</span>`;
+        };
 
-    function setTripLocked(locked, reason, prevOdo, initialOdo) {
-        const original = originalReading();
-        if (original !== null && (locked || kmInput.disabled)) kmInput.value = original;
-        kmInput.disabled = locked;
-        kmInput.required = !locked;
-        kmInput.classList.toggle('opacity-50', locked);
+        fuelRadioGroup.innerHTML = fuels.map(f => `<label class="flex-1 cursor-pointer">
+                <input type="radio" name="fuelType" value="${esc(f)}" ${f === chosen ? 'checked' : ''} class="peer sr-only">
+                <div class="px-md py-sm border border-outline text-center text-sm text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold">${esc(f)}${caption(f)}</div>
+            </label>`).join('') || '<p class="text-[11px] text-on-surface-variant py-sm">Add a vehicle to choose its fuel.</p>';
 
-        const hasOdometer = (initialOdo > 0) || (prevOdo !== null && prevOdo > 0);
-
-        if (locked) {
-            if (original === null) kmInput.value = (reason === 'first' && initialOdo > 0) ? initialOdo : '0';
-            kmInput.dataset.prefilledPrefix = '';
-            if (kmHint) {
-                kmHint.classList.remove('hidden');
-                kmHint.textContent = reason === 'support'
-                    ? 'Petrol in the car only starts the engine and covers you if the CNG runs out, so there is no distance to attribute to it. The amount still counts towards your monthly spend.'
-                    : (initialOdo > 0
-                        ? `First fill for this vehicle — starting odometer is ${formatNumber(initialOdo)} km. Your next fill will record the new meter reading to calculate distance.`
-                        : 'First fill for this vehicle & fuel — there is no previous tank to measure, so leave this at 0. Your next fill records the distance.');
-            }
-            if (kmLabel) {
-                kmLabel.textContent = reason === 'support'
-                    ? 'Trip Distance (not tracked for backup fuel)'
-                    : (initialOdo > 0 ? `Starting Odometer (${formatNumber(initialOdo)} km)` : 'Trip Distance (first fill — none yet)');
-            }
-        } else {
-            if (hasOdometer && prevOdo !== null) {
-                kmLabel.textContent = 'Current Odometer Reading (km)';
-                kmHint.classList.remove('hidden');
-                kmHint.textContent = `Previous meter reading was ${formatNumber(prevOdo)} km. Enter your current odometer reading to calculate distance.`;
-
-                // Prefill higher-order prefix (digits before the last 3 digits) when not editing an existing entry
-                if (!editingId) {
-                    const prevInt = Math.floor(prevOdo);
-                    const prevStr = String(prevInt);
-                    let prefix = '';
-                    if (prevStr.length > 3) {
-                        prefix = prevStr.slice(0, -3);
-                    }
-                    const currentVal = kmInput.value.trim();
-                    const lastPrefill = kmInput.dataset.prefilledPrefix || '';
-
-                    if (!currentVal || currentVal === '0' || currentVal === lastPrefill) {
-                        kmInput.value = prefix;
-                        kmInput.dataset.prefilledPrefix = prefix;
-                    }
-                }
-            } else {
-                kmLabel.textContent = 'Trip Distance (since last fuel)';
-                kmHint.classList.add('hidden');
-                if (!editingId && kmInput.dataset.prefilledPrefix && kmInput.value === kmInput.dataset.prefilledPrefix) {
-                    kmInput.value = '';
-                }
-                kmInput.dataset.prefilledPrefix = '';
-            }
+        const mustAsk = Boolean(vehicle) && !setup.primary;
+        fuelSetupPrompt.classList.toggle('hidden', !mustAsk);
+        if (mustAsk) {
+            fuelSetupPrompt.innerHTML = `<p class="text-sm text-on-surface">Which fuel does <b>${esc(vehicle.name)}</b> mainly run on? Distance is measured between fills of this fuel.</p>
+                <div class="flex flex-wrap gap-sm">${(setup.options.length ? setup.options : FUELS).map(f => `<button type="button" data-fuel="${esc(f)}" class="px-md py-xs border border-outline text-xs font-bold text-on-surface hover:bg-primary hover:text-on-primary transition-colors cursor-pointer">${esc(f)}</button>`).join('')}</div>`;
         }
+
+        if (!keepFuel) {
+            const log = isOwn ? readLog(edited) : null;
+            const usual = edited ? null : vehicle?.distanceMode;
+            pick('distanceMode', log?.role === 'primary' ? log.mode : usual);
+        }
+        updateLivePriceUI({ forceInput: !edited && chosen !== current });
+    }
+
+    function changeVehicle(id, change) {
+        vehicles = vehicles.map(v => (v.id === id ? { ...v, ...change } : v));
+        saveVehicles();
+        store.refresh();
+    }
+
+    function chooseMainFuel(fuel) {
+        const vehicle = formVehicle();
+        if (!vehicle) return;
+        const { options } = fuelSetup(vehicle, fillsOf(vehicle.id));
+        changeVehicle(vehicle.id, { primaryFuel: fuel, additionalFuel: options.find(f => f !== fuel) || null });
+        renderFuelOptions({ keepFuel: true });
+        render();
+        showToast(`${vehicle.name} runs mainly on ${fuel}`);
+    }
+
+    /**
+     * What the form says right now. `keepsOld`: a fill from an older version
+     * whose reading was not touched, so it stays exactly what it was.
+     */
+    function readForm() {
+        const vehicle = formVehicle();
+        const fuelType = selectedFuel();
+        const edited = editedEntry();
+        const log = edited ? readLog(edited) : null;
+        const isSame = Boolean(edited && vehicle) && keyOf(edited) === vehicle.id && edited.fuelType === fuelType;
+        const setup = vehicle ? fuelSetup(vehicle, fillsOf(vehicle.id)) : null;
+
+        let role = null;
+        if (isSame) role = log ? log.role : (edited.status === 'support' ? 'additional' : 'primary');
+        else if (setup?.primary) role = fuelType === setup.primary ? 'primary' : 'additional';
+
+        const mode = picked('distanceMode');
+        const text = kmInput.value.trim();
+        const typed = text === '' || text === kmInput.dataset.prefilledPrefix ? null : parseFloat(text);
+        const isOld = isSame && !log;
+        const keepsOld = isOld && (role === 'additional' || (!mode && typed === edited.km));
+        const price = parseFloat(priceInput.value);
+        const spent = parseFloat(spentInput.value);
+
+        const draftWith = (reading) => {
+            const safePrice = price > 0 ? price : 1;
+            const safeSpent = spent > 0 ? spent : 0;
+            const plain = {
+                ...edited,
+                id: editingId || 'draft',
+                price: safePrice, spent: safeSpent, qty: +(safeSpent / safePrice).toFixed(3),
+                unit: `km/${fuelUnit(fuelType)}`,
+                date: dateInput.value,
+                createdAt: edited?.createdAt || Date.now(),
+                updatedAt: nextStamp(edited),
+            };
+            return keepsOld ? plain : { ...plain, ...logFor(vehicle, { fuelType, role, mode: mode || 'unknown', reading }) };
+        };
+
+        let preview = null;
+        if (vehicle && fuelType && role === 'primary') preview = previewFill(entries, draftWith(null), knownVehicles());
+        const hasPrevious = Boolean(preview?.closed);
+        // The first fill in trip mode has nothing to measure yet.
+        const needsReading = role === 'primary' && (mode === 'odometer'
+            || (mode === 'trip' && (hasPrevious || log?.reading > 0))
+            || (isOld && !mode));
+        const reading = needsReading && mode ? typed : null;
+        const draft = vehicle && fuelType && role ? draftWith(reading) : null;
+        if (preview && reading !== null) preview = previewFill(entries, draft, knownVehicles());
+        return { vehicle, fuelType, role, mode, typed, isOld, keepsOld, price, spent, needsReading, reading, hasPrevious, preview, draft };
     }
 
     // ═══════════════════════════════════════════════════════
     //  LIVE CALCULATION
     // ═══════════════════════════════════════════════════════
+    function distanceTexts({ role, mode, fuelType, isOld, hasPrevious, preview, vehicle }) {
+        if (role === 'additional') {
+            return ['Distance', `No distance needed: ${fuelType} is the additional fuel, so only its cost is recorded. Do not reset the trip meter for this fill.`];
+        }
+        if (isOld && !mode) {
+            return ['Distance as Saved', 'Saved by an older version. Leave it as it is, or choose above what this number shows to correct it.'];
+        }
+        if (mode === 'trip') {
+            return hasPrevious
+                ? ['Trip Meter (km)', `What the trip meter shows since the last ${preview.closed.fuelType} fill.`]
+                : ['Trip Meter', 'First fill for this vehicle. Reset the trip meter to 0 after refuelling. Your next fill records the distance.'];
+        }
+        if (mode === 'odometer') {
+            const label = 'Odometer Reading (km)';
+            if (!hasPrevious) {
+                const start = vehicle?.initialOdometer;
+                return [label, `First fill for this vehicle: enter what the odometer shows now.${start > 0 ? ` You registered it at ${formatNumber(start)} km.` : ''}`];
+            }
+            return [label, preview.before === undefined
+                ? 'The last fill has no odometer reading, so its distance stays unknown. Counting starts from this one.'
+                : `Last reading: ${formatNumber(preview.before)} km.`];
+        }
+        if (mode === 'unknown') {
+            return ['Distance', hasPrevious
+                ? 'The last fill keeps its cost, but its distance stays unknown. If you use the trip meter, reset it to 0 now.'
+                : 'That is fine. Your next fill can record the distance.'];
+        }
+        return ['Distance', vehicle ? 'Choose what you read the distance from.' : ''];
+    }
+
+    /** Digits before the last three rarely change, so they are put in for a new fill. */
+    function prefillOdometer({ mode, preview, needsReading }) {
+        const before = mode === 'odometer' && needsReading && !editingId ? preview?.before : undefined;
+        const prefix = before >= 1000 ? String(Math.floor(before)).slice(0, -3) : '';
+        const last = kmInput.dataset.prefilledPrefix || '';
+        if (prefix === last || (kmInput.value !== '' && kmInput.value !== last)) return;
+        kmInput.value = prefix;
+        kmInput.dataset.prefilledPrefix = prefix;
+    }
+
     function calculateLive() {
-        const km    = parseFloat(kmInput.value);
-        const price = parseFloat(priceInput.value);
-        const spent = parseFloat(spentInput.value);
-        
-        const fuelRadio = $('input[name="fuelType"]:checked');
-        const fuelType = fuelRadio ? fuelRadio.value : null;
-        const vehicleType = formVehicle();
+        prefillOdometer(readForm());
+        const form = readForm();
+        const { role, fuelType, price, spent, needsReading, preview } = form;
+        const unit = fuelUnit(fuelType);
 
-        // UI Refs
+        const [label, hint] = distanceTexts(form);
+        kmLabel.textContent = label;
+        kmHint.textContent = hint;
+        kmHint.classList.toggle('hidden', !hint);
+        kmInput.classList.toggle('hidden', !needsReading);
+        kmInput.disabled = !needsReading;
+        modeGroup.classList.toggle('hidden', role === 'additional' || !form.vehicle);
+        distanceBlock.classList.toggle('hidden', !form.vehicle);
+
+        $('#new-cycle-qty').textContent = price > 0 && spent > 0 ? `${(spent / price).toFixed(3)} ${unit}` : '--';
+        $('#new-cycle-note').textContent = role === 'additional' ? 'Not measured for this fuel' : 'Pending next fueling';
+
+        const closed = preview?.closed;
         const prevBox = $('#preview-previous-cycle');
-        const prevAmount = $('#prev-cycle-amount');
-        const prevQty = $('#prev-cycle-qty');
-        const prevDistance = $('#prev-cycle-distance');
-        const prevMileage = $('#prev-cycle-mileage');
-        const prevCost = $('#prev-cycle-cost');
-        
-        const newQty = $('#new-cycle-qty');
-        const newTitle = $('#new-cycle-title');
+        prevBox.classList.toggle('hidden', !closed);
+        prevBox.classList.toggle('flex', Boolean(closed));
+        $('#new-cycle-title').textContent = role === 'additional' ? 'Additional Fuel' : (closed ? 'New Fuel Cycle' : 'Starting Fuel Cycle');
+        if (!closed) return;
 
-        // Calculate current
-        if (price > 0 && spent > 0) {
-            const currentQty = (spent / price).toFixed(3);
-            newQty.textContent = currentQty + (fuelType === 'CNG' ? ' kg' : ' L');
-        } else {
-            newQty.textContent = '--';
-        }
-
-        // Find previous pending entry. A support fill has no cycle of its own,
-        // so it never inherits the previous tank's preview.
-        const support = isSupportFuel(vehicleType, fuelType);
-        let prevEntry = null;
-        let prevOdo = null;
-        const veh = getVehicle(vehicleType);
-        const initialOdo = (veh && typeof veh.initialOdometer === 'number') ? veh.initialOdometer : (vehicleType === 'Scooty' ? 11768 : 0);
-
-        if (fuelType && vehicleType && !support) {
-            const group = entries.filter(e => e.vehicleType === vehicleType && e.fuelType === fuelType);
-            group.sort((a, b) => {
-                const dc = a.date.localeCompare(b.date);
-                return dc !== 0 ? dc : a.createdAt - b.createdAt;
-            });
-            
-            const formDate = dateInput.value;
-            
-            if (editingId) {
-                const editIdx = group.findIndex(e => e.id === editingId);
-                if (editIdx > 0) prevEntry = group[editIdx - 1];
-            } else {
-                const priorEntries = group.filter(e => e.date <= formDate);
-                if (priorEntries.length > 0) {
-                    prevEntry = priorEntries[priorEntries.length - 1];
-                }
-            }
-
-            if (prevEntry) {
-                if (odometerOf(prevEntry)) {
-                    prevOdo = odometerOf(prevEntry);
-                } else if (prevEntry.tripEntered !== undefined && prevEntry.tripEntered > 0) {
-                    prevOdo = prevEntry.tripEntered;
-                } else if (prevEntry.km !== undefined && prevEntry.km > 0) {
-                    prevOdo = prevEntry.km;
-                } else if (initialOdo > 0 && prevEntry.tripEntered >= initialOdo) {
-                    prevOdo = prevEntry.tripEntered;
-                } else if (initialOdo > 0 && group.length === 1) {
-                    prevOdo = initialOdo;
-                }
-            }
-        }
-
-        currentFormPrevOdo = prevOdo;
-        setTripLocked(support || !prevEntry, support ? 'support' : 'first', prevOdo, initialOdo);
-
-        if (prevEntry) {
-            prevBox.classList.remove('hidden');
-            prevBox.classList.add('flex');
-            newTitle.textContent = 'New Fuel Cycle';
-
-            prevAmount.textContent = '₹' + prevEntry.spent.toFixed(2);
-            prevQty.textContent = prevEntry.qty + (fuelType === 'CNG' ? ' kg' : ' L');
-            
-            if (km > 0) {
-                let distance = km;
-                if (prevOdo !== null && km >= prevOdo) {
-                    distance = +(km - prevOdo).toFixed(1);
-                    prevDistance.textContent = `${distance} km (${formatNumber(km)} - ${formatNumber(prevOdo)})`;
-                } else {
-                    prevDistance.textContent = km + ' km';
-                }
-
-                if (distance > 0 && prevEntry.qty > 0) {
-                    const mileage = (distance / prevEntry.qty).toFixed(2);
-                    const cost = (prevEntry.spent / distance).toFixed(2);
-                    prevMileage.textContent = mileage + (fuelType === 'CNG' ? ' km/kg' : ' km/L');
-                    prevCost.textContent = '₹' + cost + '/km';
-                } else {
-                    prevMileage.textContent = '--';
-                    prevCost.textContent = '--';
-                }
-            } else {
-                prevDistance.textContent = '--';
-                prevMileage.textContent = '--';
-                prevCost.textContent = '--';
-            }
-        } else {
-            prevBox.classList.add('hidden');
-            prevBox.classList.remove('flex');
-            newTitle.textContent = support ? 'Backup / Startup Fuel' : 'Starting Fuel Cycle';
-        }
+        const distance = form.reading !== null || form.keepsOld ? closed.distanceDriven : null;
+        const from = form.mode === 'odometer' && distance !== null ? ` (${formatNumber(form.reading)} - ${formatNumber(preview.before)})` : '';
+        $('#prev-cycle-amount').textContent = '₹' + closed.spent.toFixed(2);
+        $('#prev-cycle-qty').textContent = `${closed.qty} ${fuelUnit(closed.fuelType)}`;
+        $('#prev-cycle-distance').textContent = distance === null ? '--' : `${formatNumber(distance)} km${from}`;
+        $('#prev-cycle-mileage').textContent = distance && closed.mileage ? `${closed.mileage.toFixed(2)} km/${fuelUnit(closed.fuelType)}` : '--';
+        $('#prev-cycle-cost').textContent = distance && closed.costPerKm ? `₹${closed.costPerKm.toFixed(2)}/km` : '--';
     }
 
     // ═══════════════════════════════════════════════════════
@@ -1359,105 +1223,103 @@ function isSupportFuel(vehicleType, fuelType) {
     // entry was pushed into `entries` before the button was ever disabled.
     let saving = false;
 
-    async function handleSubmit(e) {
+    /** What stops this form from being saved, or null. */
+    function formProblem({ vehicle, fuelType, role, mode, isOld, keepsOld, price, spent, needsReading, typed }) {
+        if (!vehicle || !fuelType) return 'Please select fuel type and vehicle';
+        if (!role) return `Choose the main fuel for ${vehicle.name} first`;
+        if (role === 'primary' && !mode && !keepsOld) return isOld ? 'Choose what this number shows: trip meter or odometer' : 'Choose trip meter, odometer or not sure';
+        if (needsReading && !keepsOld && !(typed >= 0)) return mode === 'trip' ? 'Enter the trip meter reading, or choose Not sure' : 'Enter the full odometer reading, or choose Not sure';
+        if (!(price > 0) || !(spent > 0) || !dateInput.value) return 'Please fill all fields with valid numbers';
+        return null;
+    }
+
+    function warningText(code, { reading, preview, vehicle }) {
+        const km = (n) => `${formatNumber(n)} km`;
+        return {
+            lower: () => `${km(reading)} is less than the last reading of ${km(preview.before)}. If the meter was replaced or reset, save it: the last fill then has no known distance and counting starts again from here.`,
+            'below-start': () => `${km(reading)} is less than the ${km(vehicle.initialOdometer)} you registered ${vehicle.name} with.`,
+            'above-next': () => `${km(reading)} is more than the reading at a later fill.`,
+            zero: () => 'That is 0 km since the last fill.',
+            large: () => `That is ${km(preview.closed.distanceDriven)} since the last fill.`,
+        }[code]();
+    }
+
+    function handleSubmit(e) {
         e.preventDefault();
         if (saving) return;
+        const form = readForm();
+        const problem = formProblem(form);
+        if (problem) { showToast(problem); return; }
 
-        let origHtml = submitBtn ? submitBtn.innerHTML : 'Save Entry';
+        const warnings = form.keepsOld ? [] : form.preview?.warnings || [];
+        if (warnings.length === 0) { saveEntry(form); return; }
+        showConfirm(`${warnings.map(code => warningText(code, form)).join(' ')} Save it?`, () => {
+            if (!saving) saveEntry(form);
+        }, { yes: 'Save', no: 'Go back', destructive: false });
+    }
+
+    /** The first fill of a vehicle from an older version settles how it is tracked. */
+    function rememberSetup({ vehicle, mode, role }) {
+        if (!vehicles.some(v => v.id === vehicle.id)) return;
+        const { primary, additional } = fuelSetup(vehicle, fillsOf(vehicle.id));
+        const change = {
+            ...(!vehicle.primaryFuel && primary && { primaryFuel: primary, additionalFuel: additional }),
+            ...(!vehicle.distanceMode && role === 'primary' && MODE_NAMES[mode] && { distanceMode: mode }),
+        };
+        if (!Object.keys(change).length) return;
         try {
-            const fuelRadio   = $('input[name="fuelType"]:checked');
-            const vehicleType = formVehicle();
-            if (!fuelRadio || !vehicleType) {
-                showToast('Please select fuel type and vehicle');
-                return;
-            }
-            const fuelType    = fuelRadio.value;
-            const km          = parseFloat(kmInput.value);
-            const price       = parseFloat(priceInput.value);
-            const spent       = parseFloat(spentInput.value);
-            const date        = dateInput.value;
+            changeVehicle(vehicle.id, change);
+        } catch (err) {
+            // The fill is saved; the app only has to ask again next time.
+            console.error('Vehicle setup not remembered:', err);
+        }
+    }
 
-            if (isNaN(km) || isNaN(price) || isNaN(spent) || km < 0 || price <= 0 || spent <= 0) {
-                showToast('Please fill all fields with valid numbers');
-                return;
-            }
-
-            const qty  = +(spent / price).toFixed(3);
-            const unit = fuelType === 'CNG' ? 'km/kg' : 'km/L';
-
-            const veh = getVehicle(vehicleType);
-            const initialOdo = (veh && typeof veh.initialOdometer === 'number') ? veh.initialOdometer : (vehicleType === 'Scooty' ? 11768 : 0);
-
-            const activePrevOdo = (typeof currentFormPrevOdo === 'number') ? currentFormPrevOdo : null;
-            const isOdo = (activePrevOdo !== null && km >= activePrevOdo)
-                || (initialOdo > 0 && km >= initialOdo)
-                || (km >= 500);
-
-            // Start from the stored entry so an edit never drops a field it does
-            // not know about, and leave the reading alone unless it was changed.
-            const existing = editedEntry();
-            const readingChanged = !existing || km !== originalReading();
-            const entry = {
-                ...existing,
-                id: editingId || generateId(),
-                fuelType,
-                vehicleType,
-                price,
-                spent,
-                qty,
-                unit,
-                date,
-                createdAt: existing?.createdAt || Date.now(),
-                updatedAt: nextStamp(existing),
-            };
-            if (readingChanged) {
-                entry.km = km; // Keep for legacy
-                entry.tripEntered = km;
-                if (isOdo) entry.odometer = km;
-                else delete entry.odometer;
-            }
-
-            // Button animation
+    function saveEntry(form) {
+        const origHtml = submitBtn.innerHTML;
+        const wasEditing = Boolean(editingId);
+        try {
             saving = true;
             submitBtn.disabled = true;
             submitBtn.setAttribute('aria-busy', 'true');
-            origHtml = submitBtn.innerHTML;
             submitBtn.innerHTML = `<span class="material-symbols-outlined text-[18px] animate-spin">sync</span><span>Saving...</span>`;
             submitBtn.classList.add('opacity-80', 'pointer-events-none');
 
             // On this device before anything else. Uploading carries on by itself.
-            sync.commit({ set: [entry] });
+            sync.commit({ set: [{ ...form.draft, id: editingId || generateId() }] });
+            if (!wasEditing) rememberSetup(form);
 
             setTimeout(() => {
                 submitBtn.innerHTML = `<span class="material-symbols-outlined text-[18px]">check</span><span>Saved!</span>`;
                 submitBtn.classList.replace('bg-primary', 'bg-secondary');
 
                 setTimeout(() => {
-                    showToast(editingId ? 'Entry updated' : (isOdo || initialOdo > 0 ? 'Entry saved' : 'Entry saved. Reset Trip Meter to 0.'));
+                    const resetTrip = form.role === 'primary' && form.mode === 'trip';
+                    showToast(wasEditing ? 'Entry updated' : `Entry saved${resetTrip ? '. Reset Trip Meter to 0.' : ''}`);
                     resetForm();
-                    submitBtn.innerHTML = origHtml;
-                    submitBtn.classList.replace('bg-secondary', 'bg-primary');
-                    submitBtn.classList.remove('opacity-80', 'pointer-events-none');
-                    submitBtn.disabled = false;
-                    submitBtn.setAttribute('aria-busy', 'false');
-                    saving = false;
+                    finishSaving(origHtml);
                     render();
                 }, 1500);
             }, 600);
         } catch (err) {
             console.error('Save failed:', err);
-            if (submitBtn) {
-                submitBtn.innerHTML = origHtml || 'Save Entry';
-                submitBtn.classList.remove('opacity-80', 'pointer-events-none');
-                submitBtn.classList.replace('bg-secondary', 'bg-primary');
-                submitBtn.disabled = false;
-                submitBtn.setAttribute('aria-busy', 'false');
-            }
-            saving = false;
-            entries = store.rows();
+            finishSaving(origHtml);
+            // Read only: storage may be full, and that must not hide the message.
+            deriveEntries(store.rows());
             render();
             showToast('Save failed: ' + (err.message || 'unknown error'));
         }
+    }
+
+    function finishSaving(html) {
+        submitBtn.innerHTML = html;
+        submitBtnText = $('#submitBtnText');
+        submitBtnText.textContent = editingId ? 'Update Entry' : 'Save Entry';
+        submitBtn.classList.replace('bg-secondary', 'bg-primary');
+        submitBtn.classList.remove('opacity-80', 'pointer-events-none');
+        submitBtn.disabled = false;
+        submitBtn.setAttribute('aria-busy', 'false');
+        saving = false;
     }
 
     // ─── Edit ───
@@ -1467,24 +1329,20 @@ function isSupportFuel(vehicleType, fuelType) {
 
         editingId = id;
 
-        // Ensure vehicle options are fresh
-        renderVehiclesUI();
-
-        // Set radio buttons
-        const fuelRadio = $(`input[name="fuelType"][value="${entry.fuelType}"]`);
-        const vehRadio = $(`input[name="vehicleType"][value="${entry.vehicleType}"]`);
-        if (fuelRadio) fuelRadio.checked = true;
-        if (vehRadio) vehRadio.checked = true;
-        else $$('input[name="vehicleType"]').forEach(radio => { radio.checked = false; });
+        // A fill of a deleted vehicle leaves every option unselected.
+        $$('input[name="vehicleType"]').forEach((radio) => { radio.checked = false; });
+        renderVehiclesUI({ select: keyOf(entry) });
 
         // What was typed, not the odometer worked out from it: showing the
         // latter saved it back as if it had been typed.
-        kmInput.value    = entry.km;
+        const log = readLog(entry);
+        kmInput.value    = (log ? log.reading : entry.km) ?? '';
+        kmInput.dataset.prefilledPrefix = '';
         priceInput.value = entry.price;
+        priceInput.dataset.suggested = '';
         spentInput.value = entry.spent;
         dateInput.value  = entry.date;
-
-        syncFuelTypeForVehicle({ resetPrice: false });
+        renderFuelOptions();
 
         formHeadingText.textContent = 'Edit Fill-Up';
         formIconEl.textContent = 'edit';
@@ -1506,19 +1364,17 @@ function isSupportFuel(vehicleType, fuelType) {
     }
 
     function resetForm() {
+        const wasEditing = editingId;
+        const vehicleId = $('input[name="vehicleType"]:checked')?.value;
         editingId = null;
         fuelForm.reset();
-        kmInput.dataset.prefilledPrefix = '';
+        clearReading();
         setDefaultDate();
 
-        // Reset radio defaults — CNG is the usual fill-up
-        const cngRadio = $('input[name="fuelType"][value="CNG"]');
-        const carRadio = $('input[name="vehicleType"][value="Car"]');
-        if (cngRadio) cngRadio.checked = true;
-        if (carRadio) carRadio.checked = true;
-
-        priceInput.value = '83';
-        syncFuelTypeForVehicle({ resetPrice: false });
+        // Stay with the vehicle just used, on its main fuel at today's price.
+        renderVehiclesUI({ select: wasEditing ? undefined : vehicleId });
+        renderFuelOptions();
+        updateLivePriceUI({ forceInput: true });
 
         formHeadingText.textContent = 'Log a Fill-Up';
         formIconEl.textContent = 'add_circle';
@@ -1535,7 +1391,7 @@ function isSupportFuel(vehicleType, fuelType) {
         // whichever card you tapped, and the delete cannot be undone.
         const target = entries.find(en => en.id === id);
         const what = target
-            ? `Delete the ₹${formatNumber(target.spent)} ${target.fuelType} fill for the ${target.vehicleType} on ${formatDatePretty(target.date)}? This cannot be undone.`
+            ? `Delete the ₹${formatNumber(target.spent)} ${target.fuelType} fill for ${nameOf(target)} on ${formatDatePretty(target.date)}? This cannot be undone.`
             : 'Delete this fuel entry? This cannot be undone.';
         showConfirm(what, async () => {
             if (editingId === id) resetForm();
@@ -1549,12 +1405,26 @@ function isSupportFuel(vehicleType, fuelType) {
     //  RENDER
     // ═══════════════════════════════════════════════════════
     function render() {
+        paintWelcome();
         updateStats();
+        renderFilters();
         renderHistory();
         updateDataPage();
         // Entries drive the trip-distance lock, so refresh the form preview
         // whenever the data set changes (initial load, sync, delete).
         calculateLive();
+    }
+
+    /** Nothing here yet: offer the first step instead of empty figures and a form. */
+    function paintWelcome() {
+        const isNew = vehicles.length === 0 && entries.length === 0;
+        welcomeCard.classList.toggle('hidden', !isNew);
+        for (const id of ['#monthPulse', '#statsGrid', '#entryArea']) $(id).classList.toggle('hidden', isNew);
+        const isWaiting = Boolean(currentUser) && !sync.isLive();
+        $('#welcomeText').textContent = isWaiting
+            ? 'Checking your account for saved entries…'
+            : `Add the vehicle you want to track. It takes a few taps.${currentUser ? '' : ' Everything stays on this device unless you sign in.'}`;
+        $('#welcomeReturning').classList.toggle('hidden', Boolean(currentUser));
     }
 
     function updateStats() {
@@ -1601,7 +1471,7 @@ function isSupportFuel(vehicleType, fuelType) {
         const now   = new Date();
         const key   = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const label = monthLabel(key);
-        const months = buildMonthlySummary(entries);
+        const months = buildMonthlySummary(entries, keyOf);
         const m    = months.find(x => x.key === key);
         // months are newest-first, so the first older key is the previous month
         // that actually has fills — skipping empty months is the honest compare.
@@ -1641,7 +1511,10 @@ function isSupportFuel(vehicleType, fuelType) {
             notes.push(`<span class="text-tertiary">₹${formatNumber(m.spentPending)} still in the tank${est !== null ? ` ≈ ${formatNumber(Math.round(est))} km not counted yet` : ' — distance not counted yet'}</span>`);
         }
         if (m.spentSupport > 0) {
-            notes.push(`<span class="text-on-surface-variant/80">₹${formatNumber(m.spentSupport)} backup petrol — cost only</span>`);
+            notes.push(`<span class="text-on-surface-variant/80">₹${formatNumber(m.spentSupport)} additional fuel — cost only</span>`);
+        }
+        if (m.spentUnmeasured > 0) {
+            notes.push(`<span class="text-on-surface-variant/80">₹${formatNumber(m.spentUnmeasured)} with unknown distance</span>`);
         }
         if (prev) {
             const pct = prev.spent > 0 ? ((m.spent - prev.spent) / prev.spent) * 100 : null;
@@ -1655,11 +1528,11 @@ function isSupportFuel(vehicleType, fuelType) {
             const unit = g.fuelType === 'CNG' ? 'kg' : 'L';
             const mil  = groupMileage(g);
             const tail = g.support
-                ? '<span class="text-on-surface-variant/80">backup only</span>'
+                ? '<span class="text-on-surface-variant/80">additional</span>'
                 : (mil !== null ? `<span class="text-success font-semibold">${mil.toFixed(1)} km/${unit}</span>` : '<span class="text-tertiary">no avg yet</span>');
             return `<span class="flex items-center gap-xs px-sm py-[3px] rounded-full border border-outline-variant bg-surface-container-lowest text-[11px] whitespace-nowrap">
-                <span>${VEHICLE_EMOJI[g.vehicleType] || '🚗'}</span>
-                <span class="text-on-surface font-semibold">${esc(g.vehicleType)}</span>
+                <span>${iconOf(g.sample)}</span>
+                <span class="text-on-surface font-semibold">${esc(nameOf(g.sample))}</span>
                 <span class="text-on-surface-variant/70">·</span>
                 <span class="text-error font-semibold">₹${formatNumber(g.spent)}</span>
                 <span class="text-on-surface-variant/70">·</span>
@@ -1676,67 +1549,6 @@ function isSupportFuel(vehicleType, fuelType) {
     // ═══════════════════════════════════════════════════════
     //  MONTHLY SUMMARY (History page)
     // ═══════════════════════════════════════════════════════
-    // A tank's distance is only known once the NEXT fill is logged, so it is
-    // credited to the month the tank was bought — not the month it was driven
-    // out. Pending (latest) fills therefore contribute spend but no distance.
-    function buildMonthlySummary(list) {
-        const months = new Map();
-
-        list.forEach(e => {
-            const key = (e.date || '').slice(0, 7);
-            if (!key) return;
-
-            if (!months.has(key)) {
-                months.set(key, {
-                    key, spent: 0, entries: 0, pending: 0,
-                    km: 0, spentCompleted: 0,
-                    spentPending: 0, qtyPending: 0,
-                    spentSupport: 0, qtySupport: 0, groups: new Map(),
-                });
-            }
-            const m = months.get(key);
-
-            const gKey = e.vehicleType + '|' + e.fuelType;
-            if (!m.groups.has(gKey)) {
-                m.groups.set(gKey, {
-                    vehicleType: e.vehicleType, fuelType: e.fuelType,
-                    spent: 0, qty: 0, km: 0, qtyCompleted: 0,
-                    spentCompleted: 0, spentPending: 0, qtyPending: 0,
-                    support: isSupportFuel(e.vehicleType, e.fuelType),
-                    entries: 0, pending: 0,
-                });
-            }
-            const g = m.groups.get(gKey);
-
-            const done  = e.status === 'completed';
-            const spent = e.spent || 0;
-            const qty   = e.qty || 0;
-            const km    = done ? (e.distanceDriven || 0) : 0;
-
-            m.spent += spent; m.entries++; m.km += km;
-            g.spent += spent; g.qty += qty; g.entries++; g.km += km;
-
-            if (e.status === 'support') {
-                // Cost only — never a pending cycle, never part of an average.
-                m.spentSupport += spent;
-                m.qtySupport   += qty;
-            } else if (done) {
-                m.spentCompleted += spent;
-                g.spentCompleted += spent;
-                g.qtyCompleted   += qty;
-            } else {
-                m.pending++;
-                m.spentPending += spent;
-                m.qtyPending   += qty;
-                g.pending++;
-                g.spentPending += spent;
-                g.qtyPending   += qty;
-            }
-        });
-
-        return [...months.values()].sort((a, b) => b.key.localeCompare(a.key));
-    }
-
     function monthLabel(key) {
         const [y, mo] = key.split('-');
         const d = new Date(Number(y), Number(mo) - 1, 1);
@@ -1753,10 +1565,10 @@ function isSupportFuel(vehicleType, fuelType) {
     // that ends mid-tank always looks shorter than it was. These helpers price
     // that gap: how much money is still in the tank, and roughly how far it
     // will carry you at that vehicle's own historical mileage.
-    function lifetimeMileage(vehicleType, fuelType) {
+    function lifetimeMileage(vehicleId, fuelType) {
         let km = 0, qty = 0;
         entries.forEach(e => {
-            if (e.vehicleType !== vehicleType || e.fuelType !== fuelType) return;
+            if (e.fuelType !== fuelType || keyOf(e) !== vehicleId) return;
             if (e.status !== 'completed') return;
             km  += e.distanceDriven || 0;
             qty += e.qty || 0;
@@ -1766,7 +1578,7 @@ function isSupportFuel(vehicleType, fuelType) {
 
     function groupEstKm(g) {
         if (g.qtyPending <= 0) return null;
-        const avg = groupMileage(g) || lifetimeMileage(g.vehicleType, g.fuelType);
+        const avg = groupMileage(g) || lifetimeMileage(g.key, g.fuelType);
         return avg ? g.qtyPending * avg : null;
     }
 
@@ -1784,12 +1596,12 @@ function isSupportFuel(vehicleType, fuelType) {
         if (g.support) {
             return `<tr class="border-t border-outline-variant/30">
                 <td class="py-sm pr-md whitespace-nowrap font-semibold text-on-surface">
-                    ${VEHICLE_EMOJI[g.vehicleType] || '🚗'} ${esc(g.vehicleType)}
+                    ${iconOf(g.sample)} ${esc(nameOf(g.sample))}
                     <span class="text-on-surface-variant font-normal">· ${esc(g.fuelType)}</span>
                 </td>
                 <td class="py-sm px-sm text-right whitespace-nowrap font-semibold text-error">₹${formatNumber(g.spent)}</td>
                 <td class="py-sm px-sm text-right whitespace-nowrap">${formatNumber(g.qty)} ${unit}</td>
-                <td class="py-sm px-sm text-left text-[11px] italic text-on-surface-variant/80" colspan="4">Backup &amp; startup fuel — cost only, no mileage</td>
+                <td class="py-sm px-sm text-left text-[11px] italic text-on-surface-variant/80" colspan="4">Additional fuel — cost only, no mileage</td>
             </tr>`;
         }
         const mileage = groupMileage(g) !== null ? `${groupMileage(g).toFixed(2)} km/${unit}` : '—';
@@ -1801,7 +1613,7 @@ function isSupportFuel(vehicleType, fuelType) {
 
         return `<tr class="border-t border-outline-variant/30">
             <td class="py-sm pr-md whitespace-nowrap font-semibold text-on-surface">
-                ${VEHICLE_EMOJI[g.vehicleType] || '🚗'} ${esc(g.vehicleType)}
+                ${iconOf(g.sample)} ${esc(nameOf(g.sample))}
                 <span class="text-on-surface-variant font-normal">· ${esc(g.fuelType)}</span>
             </td>
             <td class="py-sm px-sm text-right whitespace-nowrap font-semibold text-error">₹${formatNumber(g.spent)}</td>
@@ -1836,7 +1648,16 @@ function isSupportFuel(vehicleType, fuelType) {
         }
 
         if (m.spentSupport > 0) {
-            lines.push(`<b class="text-error">₹${formatNumber(m.spentSupport)}</b> went into the car's petrol for starting and backup. It counts in the spend and stays out of every mileage figure, because CNG does the driving.`);
+            lines.push(`<b class="text-error">₹${formatNumber(m.spentSupport)}</b> went into additional fuel. It counts in the spend and stays out of every mileage figure, because nobody knows how far it was driven on.`);
+            for (const g of [...m.groups.values()].filter(x => x.support)) {
+                const cost = runningCost(fillsOf(g.key), e => e.date.startsWith(m.key));
+                if (!(cost?.extraSpent > 0)) continue;
+                lines.push(`${iconOf(g.sample)} <b>${esc(nameOf(g.sample))}</b> with its additional fuel: about <b class="text-error">₹${cost.combinedPerKm.toFixed(2)}/km</b> instead of ₹${cost.perKm.toFixed(2)} (estimate).`);
+            }
+        }
+
+        if (m.spentUnmeasured > 0) {
+            lines.push(`<b class="text-error">₹${formatNumber(m.spentUnmeasured)}</b> was driven over an unknown distance. It counts in the spend and stays out of every average.`);
         }
 
         if (m.spentPending > 0) {
@@ -1850,11 +1671,11 @@ function isSupportFuel(vehicleType, fuelType) {
         if (measured.length > 0) {
             const best = measured.reduce((a, b) => (groupMileage(b) > groupMileage(a) ? b : a));
             const unit = best.fuelType === 'CNG' ? 'km/kg' : 'km/L';
-            lines.push(`${VEHICLE_EMOJI[best.vehicleType] || '🚗'} <b>${esc(best.vehicleType)} · ${esc(best.fuelType)}</b> gave the best mileage: <b class="text-success">${groupMileage(best).toFixed(2)} ${unit}</b> at <b class="text-error">₹${groupCostPerKm(best).toFixed(2)}/km</b>.`);
+            lines.push(`${iconOf(best.sample)} <b>${esc(nameOf(best.sample))} · ${esc(best.fuelType)}</b> gave the best mileage: <b class="text-success">${groupMileage(best).toFixed(2)} ${unit}</b> at <b class="text-error">₹${groupCostPerKm(best).toFixed(2)}/km</b>.`);
 
             if (measured.length > 1) {
                 const dear = measured.reduce((a, b) => (groupCostPerKm(b) > groupCostPerKm(a) ? b : a));
-                lines.push(`Costliest to run was ${VEHICLE_EMOJI[dear.vehicleType] || '🚗'} <b>${esc(dear.vehicleType)} · ${esc(dear.fuelType)}</b> at <b class="text-error">₹${groupCostPerKm(dear).toFixed(2)}/km</b>.`);
+                lines.push(`Costliest to run was ${iconOf(dear.sample)} <b>${esc(nameOf(dear.sample))} · ${esc(dear.fuelType)}</b> at <b class="text-error">₹${groupCostPerKm(dear).toFixed(2)}/km</b>.`);
             }
         }
 
@@ -1897,7 +1718,7 @@ function isSupportFuel(vehicleType, fuelType) {
                     <span><b class="text-on-surface">${m.entries}</b> fill${m.entries === 1 ? '' : 's'}</span>
                 </span>
                 ${m.spentSupport > 0 ? `<span class="text-[11px] text-on-surface-variant/80 pl-[28px] leading-snug">
-                    ₹${formatNumber(m.spentSupport)} of that is petrol for starting &amp; backup — cost only, kept out of the average
+                    ₹${formatNumber(m.spentSupport)} of that is additional fuel — cost only, kept out of the average
                 </span>` : ''}
                 ${m.spentPending > 0 ? `<span class="text-[11px] text-tertiary pl-[28px] leading-snug">
                     ₹${formatNumber(m.spentPending)} still in the tank${est !== null ? ` ≈ ${formatNumber(Math.round(est))} km not counted yet (month ≈ ${formatNumber(Math.round(m.km + est))} km)` : ' — distance not counted yet'}
@@ -1940,20 +1761,21 @@ function isSupportFuel(vehicleType, fuelType) {
         row.className = 'col-span-full flex items-center gap-md px-md py-sm rounded-lg border border-dashed border-outline-variant bg-surface-container-lowest animate-fade-in-up cursor-pointer hover:bg-surface-container transition-colors';
         row.setAttribute('role', 'button');
         row.setAttribute('tabindex', '0');
-        row.setAttribute('aria-label', `Edit backup petrol fill of ₹${formatNumber(entry.spent)} on ${formatDatePretty(entry.date)}`);
+        row.setAttribute('aria-label', `Edit additional ${entry.fuelType} fill of ₹${formatNumber(entry.spent)} on ${formatDatePretty(entry.date)}`);
         row.style.animationDelay = `${index * 50}ms`;
 
-        const litres = entry.qty ? `${formatNumber(entry.qty)} L` : '—';
-        const price  = entry.price ? `₹${entry.price.toFixed(2)}/L` : '—';
+        const unit = fuelUnit(entry.fuelType);
+        const amount = entry.qty ? `${formatNumber(entry.qty)} ${unit}` : '—';
+        const price  = entry.price ? `₹${entry.price.toFixed(2)}/${unit}` : '—';
 
         row.innerHTML = `
             <span class="material-symbols-outlined text-[18px] text-on-surface-variant/70">local_gas_station</span>
             <span class="flex flex-col min-w-0 flex-1 gap-[1px]">
                 <span class="text-sm text-on-surface truncate">
-                    <b>Backup petrol</b>
-                    <span class="text-on-surface-variant">· ${VEHICLE_EMOJI[entry.vehicleType] || '🚗'} ${esc(entry.vehicleType)} · ${esc(formatDatePretty(entry.date))}</span>
+                    <b>Additional ${esc(entry.fuelType)}</b>
+                    <span class="text-on-surface-variant">· ${iconOf(entry)} ${esc(nameOf(entry))} · ${esc(formatDatePretty(entry.date))}</span>
                 </span>
-                <span class="text-[11px] text-on-surface-variant/80 truncate">${litres} at ${price} · starting &amp; reserve only, no mileage</span>
+                <span class="text-[11px] text-on-surface-variant/80 truncate">${amount} at ${price} · cost only, no mileage</span>
             </span>
             <span class="text-base font-bold text-on-surface whitespace-nowrap">₹${formatNumber(entry.spent)}</span>
             <span class="material-symbols-outlined text-[16px] text-on-surface-variant/50">edit</span>`;
@@ -1985,9 +1807,9 @@ function isSupportFuel(vehicleType, fuelType) {
             clone.querySelector('.log-time').textContent = entry.date;
             clone.querySelector('.log-spent').textContent = formatNumber(entry.spent);
             clone.querySelector('.log-price').textContent = entry.price ? entry.price.toFixed(2) : '—';
-            clone.querySelector('.log-price-unit').textContent = entry.fuelType === 'CNG' ? '/kg' : '/L';
+            clone.querySelector('.log-price-unit').textContent = `/${fuelUnit(entry.fuelType)}`;
             clone.querySelector('.log-fuel-badge').textContent = entry.fuelType;
-            clone.querySelector('.log-vehicle-badge').textContent = `${VEHICLE_EMOJI[entry.vehicleType] || '🚗'} ${entry.vehicleType}`;
+            clone.querySelector('.log-vehicle-badge').innerHTML = `${iconOf(entry)} ${esc(nameOf(entry))}`;
 
             const isPending = entry.status === 'pending';
             const kmEl = clone.querySelector('.log-km');
@@ -2012,6 +1834,14 @@ function isSupportFuel(vehicleType, fuelType) {
                 statusBadge.classList.remove('completed', 'rotated-1');
                 statusBadge.classList.add('pending', 'rotated-2');
                 
+                mileageBadge.classList.add('opacity-50');
+            } else if (entry.status === 'unmeasured') {
+                kmEl.textContent = 'Unknown';
+                kmEl.classList.add('text-sm', 'italic', 'text-on-surface-variant');
+                kmEl.classList.remove('text-xl', 'text-on-surface');
+                costEl.textContent = '—';
+                mileageEl.textContent = 'No distance';
+                statusBadge.textContent = 'Not Measured';
                 mileageBadge.classList.add('opacity-50');
             } else {
                 kmEl.textContent = formatNumber(entry.distanceDriven);
@@ -2047,7 +1877,7 @@ function isSupportFuel(vehicleType, fuelType) {
         // Apply filter
         if (activeFilter !== 'All') {
             filtered = filtered.filter(e =>
-                e.fuelType === activeFilter || e.vehicleType === activeFilter
+                `fuel:${e.fuelType}` === activeFilter || `vehicle:${keyOf(e)}` === activeFilter
             );
         }
 
@@ -2055,7 +1885,7 @@ function isSupportFuel(vehicleType, fuelType) {
         if (searchTerm) {
             filtered = filtered.filter(e =>
                 e.fuelType.toLowerCase().includes(searchTerm) ||
-                e.vehicleType.toLowerCase().includes(searchTerm) ||
+                nameOf(e).toLowerCase().includes(searchTerm) ||
                 e.date.includes(searchTerm) ||
                 String(e.km).includes(searchTerm) ||
                 String(e.spent).includes(searchTerm)
@@ -2085,7 +1915,7 @@ function isSupportFuel(vehicleType, fuelType) {
         // collapsing a month hides its cards too. Nothing floats loose.
         historyList.innerHTML = '';
 
-        const months = buildMonthlySummary(filtered);
+        const months = buildMonthlySummary(filtered, keyOf);
         const undated = filtered.filter(e => !(e.date || '').slice(0, 7));
 
         months.forEach((m, i) => {
@@ -2192,12 +2022,12 @@ function isSupportFuel(vehicleType, fuelType) {
 
     function exportCSV() {
         if (entries.length === 0) { showToast('No data to export'); return; }
-        const headers = ['Date', 'Fuel Type', 'Vehicle Type', 'KM', 'Fuel Price', 'Amount Spent', 'Quantity', 'Mileage', 'Unit', 'Cost/km'];
+        const headers = ['Date', 'Fuel Type', 'Vehicle Type', 'KM', 'Fuel Price', 'Amount Spent', 'Quantity', 'Mileage', 'Unit', 'Cost/km', 'Distance', 'Entered As'];
         const rows = entries.map(e => [
-            e.date, e.fuelType, e.vehicleType, e.km, e.price,
-            e.spent, e.qty, e.mileage, e.unit, e.costPerKm
+            e.date, e.fuelType, nameOf(e), readLog(e) ? readLog(e).reading : e.km, e.price,
+            e.spent, e.qty, e.mileage, e.unit, e.costPerKm, e.distanceDriven, readLog(e)?.mode
         ]);
-        const csv = [headers, ...rows].map(r => r.map(c => `"${c}"`).join(',')).join('\n');
+        const csv = [headers, ...rows].map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
         const blob = new Blob([csv], { type: 'text/csv' });
         downloadBlob(blob, `fuel-tracker-${todayStr()}.csv`);
         showToast('📄 Exported as CSV');
@@ -2350,8 +2180,8 @@ function isSupportFuel(vehicleType, fuelType) {
         // Another tab saved: show its rows instead of a stale list.
         window.addEventListener('storage', (e) => {
             if (e.key !== LS_KEY) return;
-            entries = store.rows();
-            recalculateChainsLocal();
+            deriveEntries(store.rows());
+            renderVehiclesUI();
             render();
         });
     }

@@ -197,6 +197,20 @@
                     <h1 class="text-2xl font-semibold tracking-tight text-on-surface">Dashboard</h1>
                 </div>
 
+                <!-- First visit: no vehicles and no entries yet -->
+                <section class="hidden ticket-card p-lg flex flex-col gap-md w-full" id="welcomeCard" aria-labelledby="welcomeTitle">
+                    <h2 class="text-xl font-bold text-on-surface" id="welcomeTitle">Start your fuel log</h2>
+                    <p class="text-sm text-on-surface-variant max-w-md" id="welcomeText"></p>
+                    <button type="button" id="welcomeAddBtn" class="w-full sm:w-fit bg-primary text-on-primary text-xs font-semibold px-xl py-md rounded-full shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-sm uppercase tracking-wide">
+                        <span class="material-symbols-outlined text-[18px]">add_circle</span> Add your vehicle
+                    </button>
+                    <div class="flex flex-wrap items-center gap-md pt-md border-t-2 border-dashed border-outline-variant text-sm text-on-surface-variant">
+                        <span>Used Fuel Tracker before?</span>
+                        <span id="welcomeReturning"><button type="button" id="welcomeSignInBtn" class="font-semibold text-on-surface underline underline-offset-4 py-xs cursor-pointer">Sign in with Google</button></span>
+                        <label for="importFile" class="font-semibold text-on-surface underline underline-offset-4 py-xs cursor-pointer">Restore a backup</label>
+                    </div>
+                </section>
+
                 <!-- This month at a glance. The full breakdown lives in History;
                      this is the scan you get without leaving the home page. -->
                 <section class="order-1 ticket-card p-lg flex flex-col gap-md w-full" id="monthPulse"></section>
@@ -247,7 +261,7 @@
                 </div>
 
                 <!-- Entry form sits above the stats: logging is the reason you opened the app -->
-                <div class="order-2 flex flex-col lg:flex-row gap-lg w-full items-start">
+                <div class="order-2 flex flex-col lg:flex-row gap-lg w-full items-start" id="entryArea">
                     <!-- Entry Form -->
                     <div class="w-full bg-surface-container-lowest border border-outline-variant p-lg shadow-sm relative overflow-hidden rounded-lg">
                         <div class="flex items-center gap-md mb-lg pb-sm border-b-2 border-dashed border-outline-variant">
@@ -260,15 +274,8 @@
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-md">
                                 <div class="flex flex-col gap-xs">
                                     <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider">Fuel Type</label>
-                                    <div class="flex gap-sm">
-                                        <label class="flex-1 cursor-pointer">
-                                            <input type="radio" name="fuelType" value="Petrol" class="peer sr-only">
-                                            <div class="px-md py-sm border border-outline text-center text-sm text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary transition-all font-bold">Petrol</div>
-                                        </label>
-                                        <label class="flex-1 cursor-pointer" id="cngOption">
-                                            <input type="radio" name="fuelType" value="CNG" checked class="peer sr-only">
-                                            <div class="px-md py-sm border border-outline text-center text-sm text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 transition-all font-bold">CNG</div>
-                                        </label>
+                                    <div class="flex gap-sm" id="fuelRadioGroup">
+                                        <!-- The fuels of the selected vehicle -->
                                     </div>
                                 </div>
                                 <div class="flex flex-col gap-xs">
@@ -284,17 +291,33 @@
                                 </div>
                             </div>
 
+                            <div class="hidden flex flex-col gap-sm p-md border border-dashed border-outline-variant bg-surface-container-low" id="fuelSetupPrompt" aria-live="polite"></div>
+
                             <!-- Numeric Inputs -->
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-md">
-                                <div class="flex flex-col gap-xs">
-                                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="kmDriven" id="kmDrivenLabel">Trip Distance (since last fuel)</label>
-                                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="kmDriven" type="number" min="0" step="0.1" placeholder="0.0" required>
-                                    <p class="hidden text-[11px] text-on-surface-variant leading-snug" id="kmDrivenHint">First fill for this vehicle &amp; fuel &mdash; there is no previous tank to measure, so leave this at 0. Your next fill records the distance.</p>
+                                <div class="flex flex-col gap-xs" id="distanceBlock">
+                                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="kmDriven" id="kmDrivenLabel">Distance</label>
+                                    <div class="flex gap-xs" id="modeGroup" role="radiogroup" aria-label="Read the distance from">
+                                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="distanceMode" value="trip" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Trip meter</div>
+                                        </label>
+                                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="distanceMode" value="odometer" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Odometer</div>
+                                        </label>
+                                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="distanceMode" value="unknown" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Not sure</div>
+                                        </label>
+                                    </div>
+                                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="kmDriven" type="number" inputmode="decimal" min="0" step="any" placeholder="0.0">
+                                    <p class="text-[11px] text-on-surface-variant leading-snug" id="kmDrivenHint" aria-live="polite"></p>
                                 </div>
                                 <div class="flex flex-col gap-xs">
                                     <div class="flex items-center justify-between">
                                         <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="fuelPrice">Fuel Price (<span id="fuel-price-unit-label">₹/kg</span>)</label>
-                                        <div class="flex items-center gap-[2px] text-primary">
+                                        <div class="flex items-center gap-[2px] text-primary" id="fuelCityPicker">
                                             <span class="material-symbols-outlined text-[13px]">location_on</span>
                                             <select id="fuelCitySelect" class="bg-surface-container/60 hover:bg-surface-container text-primary font-bold text-[10px] rounded px-xs py-[2px] border border-outline-variant/60 outline-none cursor-pointer transition-colors" aria-label="Fuel City">
                                                 <!-- Populated dynamically -->
@@ -303,7 +326,7 @@
                                     </div>
                                     <div class="relative">
                                         <span class="absolute left-0 top-1/2 -translate-y-1/2 text-on-surface-variant">₹</span>
-                                        <input class="w-full bg-transparent text-on-surface text-base pl-lg pr-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="fuelPrice" type="number" min="0.1" step="0.01" placeholder="83.00" value="83" required>
+                                        <input class="w-full bg-transparent text-on-surface text-base pl-lg pr-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="fuelPrice" type="number" inputmode="decimal" min="0.1" step="0.01" placeholder="0.00" required>
                                     </div>
                                     <div class="flex items-center justify-between text-[10px] text-on-surface-variant leading-tight" id="fuelPriceHintRow">
                                         <span id="fuelPriceLiveHint" class="truncate">Live rate: ₹102.12/L</span>
@@ -314,7 +337,7 @@
                                     <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="amountSpent">Amount Spent</label>
                                     <div class="relative">
                                         <span class="absolute left-0 top-1/2 -translate-y-1/2 text-on-surface-variant">₹</span>
-                                        <input class="w-full bg-transparent text-on-surface text-base pl-lg pr-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="amountSpent" type="number" min="0" step="0.01" placeholder="0.00" required>
+                                        <input class="w-full bg-transparent text-on-surface text-base pl-lg pr-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="amountSpent" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00" required>
                                     </div>
                                 </div>
                             </div>
@@ -346,7 +369,7 @@
                                             <span class="text-sm font-semibold text-primary" id="prev-cycle-distance">--</span>
                                         </div>
                                         <div class="flex flex-col">
-                                            <span class="text-[10px] text-on-surface-variant">Mileage</span>
+                                            <span class="text-[10px] text-on-surface-variant">Est. Mileage</span>
                                             <span class="text-sm font-bold text-secondary" id="prev-cycle-mileage">--</span>
                                         </div>
                                         <div class="flex flex-col">
@@ -366,7 +389,7 @@
                                             </div>
                                             <div class="flex items-baseline gap-2">
                                                 <span class="text-xs text-on-surface-variant">Mileage:</span>
-                                                <span class="text-sm font-semibold text-on-surface-variant italic">Pending next fueling</span>
+                                                <span class="text-sm font-semibold text-on-surface-variant italic" id="new-cycle-note">Pending next fueling</span>
                                             </div>
                                         </div>
                                         <div class="flex gap-sm w-full sm:w-auto mt-2 sm:mt-0">
@@ -409,12 +432,7 @@
                 <!-- Filter Bar -->
                 <div class="pb-md flex flex-wrap gap-sm items-center justify-between sticky top-16 z-30 bg-surface/90 backdrop-blur-xl border-b border-outline-variant/20 py-sm">
                     <div class="flex gap-sm overflow-x-auto pb-2 md:pb-0 w-full md:w-auto" id="historyFilters">
-                        <button class="filter-pill active px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap shadow-sm" data-filter="All">All</button>
-                        <button class="filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="Petrol">Petrol</button>
-                        <button class="filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="CNG">CNG</button>
-                        <button class="filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="Car">Car</button>
-                        <button class="filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="Bike">Bike</button>
-                        <button class="filter-pill px-md py-sm rounded-full text-xs font-semibold whitespace-nowrap" data-filter="Scooty">Scooty</button>
+                        <!-- Populated from the entries and vehicles -->
                     </div>
                     <div class="flex items-center gap-sm w-full md:w-auto">
                         <div class="relative flex-1 md:w-64">
@@ -531,7 +549,7 @@
                         </div>
                         <div>
                             <h2 class="text-xl font-semibold text-on-surface">Manage Vehicles</h2>
-                            <p class="text-xs text-on-surface-variant">View your registered vehicles or remove any vehicle you no longer need.</p>
+                            <p class="text-xs text-on-surface-variant">Edit how a vehicle is tracked, or remove one you no longer need. Entries already logged keep their meaning.</p>
                         </div>
                     </div>
                     <div class="flex flex-col gap-sm" id="manageVehiclesList">
@@ -614,49 +632,128 @@
 
     <!-- ═══════ Add Vehicle Modal ═══════ -->
     <div id="vehicleModal" class="hidden fixed inset-0 bg-black/50 z-[500] flex items-center justify-center backdrop-blur-sm animate-fade-in">
-        <div class="bg-surface-container-lowest rounded-2xl p-lg shadow-xl max-w-sm w-[90%] animate-scale-in flex flex-col gap-md">
+        <div class="bg-surface-container-lowest rounded-2xl p-lg shadow-xl max-w-md w-[92%] max-h-[90vh] overflow-y-auto animate-scale-in flex flex-col gap-md">
             <div class="flex items-center justify-between pb-xs border-b border-outline-variant">
                 <h3 class="text-base font-bold text-on-surface flex items-center gap-xs">
-                    <span class="material-symbols-outlined text-[20px] text-primary">two_wheeler</span>
-                    <span>Add Vehicle</span>
+                    <span class="material-symbols-outlined text-[20px] text-primary">garage</span>
+                    <span id="vehicleModalTitle">Add Vehicle</span>
                 </h3>
                 <button type="button" id="closeVehicleModal" class="text-on-surface-variant hover:text-on-surface p-xs cursor-pointer" aria-label="Close">
                     <span class="material-symbols-outlined text-[20px]">close</span>
                 </button>
             </div>
             <form id="vehicleForm" class="flex flex-col gap-md" autocomplete="off">
-                <div class="flex flex-col gap-xs">
-                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="newVehicleName">Vehicle Name</label>
-                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="newVehicleName" type="text" placeholder="e.g. Scooty, Activa, Jupiter" required>
-                </div>
-                <div class="flex flex-col gap-xs">
-                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider">Type / Icon</label>
-                    <div class="grid grid-cols-3 gap-xs">
-                        <label class="cursor-pointer">
-                            <input type="radio" name="newVehicleType" value="Scooty" checked class="peer sr-only">
-                            <div class="px-sm py-xs border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary font-bold flex items-center justify-center gap-xs">
-                                <span>🛵</span> Scooty
-                            </div>
-                        </label>
-                        <label class="cursor-pointer">
-                            <input type="radio" name="newVehicleType" value="Bike" class="peer sr-only">
-                            <div class="px-sm py-xs border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary font-bold flex items-center justify-center gap-xs">
-                                <span>🏍️</span> Bike
-                            </div>
-                        </label>
-                        <label class="cursor-pointer">
-                            <input type="radio" name="newVehicleType" value="Car" class="peer sr-only">
-                            <div class="px-sm py-xs border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary font-bold flex items-center justify-center gap-xs">
-                                <span>🚗</span> Car
-                            </div>
-                        </label>
+                <p class="hidden text-[11px] text-on-surface-variant leading-snug" id="vehicleEditNote">Changes apply to your next fills. Fills you already logged are not touched.</p>
+                <fieldset class="flex flex-col gap-xs">
+                    <legend class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-xs">Type</legend>
+                    <div class="grid grid-cols-4 gap-xs">
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleType" value="Car" checked class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">🚗 Car</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleType" value="Bike" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">🏍️ Bike</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleType" value="Scooty" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">🛵 Scooty</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleType" value="Other" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">🚙 Other</div>
+                                        </label>
                     </div>
-                </div>
+                </fieldset>
                 <div class="flex flex-col gap-xs">
-                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="newVehicleOdometer">Initial Odometer Reading (km)</label>
-                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="newVehicleOdometer" type="number" min="0" step="1" placeholder="0" value="0" required>
-                    <p class="text-[11px] text-on-surface-variant leading-snug">Enter 0 if brand-new, or current meter reading if bought second-hand (e.g. 11,768 km).</p>
+                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="newVehicleName">Name (optional)</label>
+                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="newVehicleName" type="text" maxlength="40" placeholder="e.g. Activa, Office car">
                 </div>
+                <fieldset class="flex flex-col gap-xs">
+                    <legend class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-xs">Condition</legend>
+                    <div class="flex gap-xs">
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleCondition" value="new" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">New</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleCondition" value="used" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Second-hand</div>
+                                        </label>
+                    </div>
+                    <p class="text-[11px] text-on-surface-variant leading-snug">Also choose second-hand for a vehicle you have been driving for a while.</p>
+                </fieldset>
+                <div class="flex flex-col gap-xs">
+                    <label class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider" for="newVehicleOdometer">Starting Odometer (km)</label>
+                    <input class="w-full bg-transparent text-on-surface text-base px-sm py-sm outline-none border-b border-outline-variant focus:border-primary transition-colors" id="newVehicleOdometer" type="number" inputmode="decimal" min="0" step="any" placeholder="Not known">
+                    <p class="text-[11px] text-on-surface-variant leading-snug" id="newVehicleOdometerHint"></p>
+                </div>
+                <fieldset class="flex flex-col gap-xs">
+                    <legend class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-xs">Main Fuel</legend>
+                    <div class="grid grid-cols-4 gap-xs">
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newPrimaryFuel" value="Petrol" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Petrol</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newPrimaryFuel" value="CNG" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">CNG</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newPrimaryFuel" value="Diesel" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Diesel</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newPrimaryFuel" value="LPG" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">LPG</div>
+                                        </label>
+                    </div>
+                    <p class="text-[11px] text-on-surface-variant leading-snug">Distance is measured from one fill of this fuel to the next.</p>
+                </fieldset>
+                <fieldset class="flex flex-col gap-xs">
+                    <legend class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-xs">Additional Fuel</legend>
+                    <div class="grid grid-cols-5 gap-xs">
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newAdditionalFuel" value="" checked class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">None</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newAdditionalFuel" value="Petrol" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Petrol</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newAdditionalFuel" value="CNG" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">CNG</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newAdditionalFuel" value="Diesel" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Diesel</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newAdditionalFuel" value="LPG" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">LPG</div>
+                                        </label>
+                    </div>
+                    <p class="text-[11px] text-on-surface-variant leading-snug">For a vehicle that also uses a second fuel. Its cost is recorded without a distance.</p>
+                </fieldset>
+                <fieldset class="flex flex-col gap-xs">
+                    <legend class="text-[11px] font-bold text-on-surface-variant uppercase tracking-wider mb-xs">Read Distance From</legend>
+                    <div class="flex gap-xs">
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newDistanceMode" value="trip" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Trip meter</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newDistanceMode" value="odometer" class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Odometer</div>
+                                        </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newDistanceMode" value="" checked class="peer sr-only">
+                                            <div class="px-xs py-sm border border-outline text-center text-xs text-on-surface-variant peer-checked:bg-primary peer-checked:text-on-primary peer-disabled:opacity-40 peer-focus-visible:ring-2 peer-focus-visible:ring-secondary transition-all font-bold whitespace-nowrap">Decide later</div>
+                                        </label>
+                    </div>
+                    <p class="text-[11px] text-on-surface-variant leading-snug">Trip meter: you reset it at every fill. Odometer: the total that only goes up. You can choose differently for any fill.</p>
+                </fieldset>
                 <div class="flex gap-sm justify-end pt-xs border-t border-outline-variant">
                     <button type="button" id="cancelVehicleBtn" class="px-lg py-sm rounded-full bg-surface-container text-on-surface-variant text-xs font-semibold uppercase tracking-wide hover:bg-surface-container-high transition-colors">Cancel</button>
                     <button type="submit" id="saveVehicleBtn" class="px-lg py-sm rounded-full bg-primary text-on-primary text-xs font-semibold uppercase tracking-wide shadow-md hover:shadow-lg transition-all">Save Vehicle</button>
