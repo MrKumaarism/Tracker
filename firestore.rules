@@ -1,0 +1,59 @@
+rules_version = '2';
+
+// Each person can reach only what is stored under their own account.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    // Fuel entries and items, with their deletion markers one level below.
+    match /users/{userId}/entries/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    match /users/{userId}/purchases/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Vehicles. Each save must be the revision right after the stored one, so a
+    // device that has not read the latest copy cannot replace it. Release 3
+    // sends no revision and is refused. Nobody can delete the document.
+    match /users/{userId}/settings/vehicles {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isVehicles(request.resource.data)
+        && request.resource.data.revision == 1;
+      allow update: if isOwner(userId) && isVehicles(request.resource.data)
+        && request.resource.data.revision == resource.data.get('revision', 0) + 1;
+    }
+
+    // Fuel cities. The later choice stays. A day of tolerance for clocks that
+    // are ahead, so that a wrong date cannot lock the setting for years.
+    match /users/{userId}/settings/preferences {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isPreferences(request.resource.data);
+      allow update: if isOwner(userId) && isPreferences(request.resource.data)
+        && request.resource.data.updatedAt > resource.data.get('updatedAt', 0);
+    }
+
+    function isVehicles(data) {
+      return data.keys().hasOnly(['list', 'archived', 'deleted', 'revision'])
+        && data.keys().hasAll(['list', 'archived', 'deleted', 'revision'])
+        && data.list is list && data.list.size() <= 100
+        && data.archived is list && data.archived.size() <= 200
+        && data.deleted is list && data.deleted.size() <= 500
+        && data.revision is int;
+    }
+
+    function isPreferences(data) {
+      return data.keys().hasOnly(['fuelCities', 'updatedAt'])
+        && data.keys().hasAll(['fuelCities', 'updatedAt'])
+        && data.fuelCities is map
+        && data.fuelCities.keys().hasOnly(['Petrol', 'CNG'])
+        && data.fuelCities.get('Petrol', '') is string
+        && data.fuelCities.get('CNG', '') is string
+        && data.updatedAt is number
+        && data.updatedAt < request.time.toMillis() + 86400000;
+    }
+  }
+}

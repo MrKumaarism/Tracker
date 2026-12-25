@@ -3,37 +3,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#2d2d2d">
+    <meta name="theme-color" content="#FFFFF0">
     <title>Reset App Cache</title>
+    <!-- Self-contained: this page has to work when the app's own files do not. -->
     <style>
-        :root { color-scheme: dark; }
+        :root { color-scheme: light; }
         body {
-            margin: 0; min-height: 100dvh;
+            margin: 0; min-height: 100dvh; padding: 16px; box-sizing: border-box;
             display: flex; align-items: center; justify-content: center;
-            background: #2d2d2d; color: #f8f6f1;
-            font-family: system-ui, sans-serif; padding: 1.5rem;
+            background: #FFFFF0; color: #1F2937;
+            font-family: 'Nunito', system-ui, sans-serif;
         }
-        .card {
-            background: #f8f6f1; color: #1a1a1a;
-            border-radius: 8px; box-shadow: 0 4px 20px rgba(0,0,0,.15);
-            padding: 1.5rem; max-width: 26rem; width: 100%;
-        }
-        h1 { font-size: 1.25rem; margin: 0 0 .75rem; }
-        p { font-size: .875rem; line-height: 1.6; margin: 0 0 1rem; color: #5a5a5a; }
-        #log {
-            font-family: ui-monospace, monospace; font-size: .75rem;
-            background: #e9e5db; border-radius: 8px; padding: .75rem;
-            white-space: pre-wrap; word-break: break-word; margin-bottom: 1rem;
-        }
-        .links { display: flex; gap: .5rem; flex-wrap: wrap; }
-        a {
-            flex: 1; min-width: 8rem; text-align: center; text-decoration: none;
-            background: #2d2d2d; color: #98d4bb;
-            padding: .75rem 1rem; border-radius: 999px;
-            font-size: .75rem; font-weight: 700;
-            text-transform: uppercase; letter-spacing: .08em;
-        }
-        a.alt { background: #98d4bb; color: #1a1a1a; }
+        .card { background: #fff; border: 2px dashed #E5E7EB; border-radius: 24px; box-shadow: 0 1px 3px rgba(0,0,0,.06); padding: 20px; max-width: 26rem; width: 100%; box-sizing: border-box; }
+        h1 { font-family: 'Patrick Hand', cursive; font-weight: 400; font-size: 28px; margin: 0 0 12px; }
+        p { font-size: 16px; line-height: 1.5; margin: 0 0 16px; color: #4B5563; }
+        #log { font-family: 'Fira Code', ui-monospace, monospace; font-size: 14px; background: #FEFCE8; border-radius: 16px; padding: 12px; white-space: pre-wrap; word-break: break-word; margin-bottom: 16px; }
+        .links { display: flex; gap: 8px; flex-wrap: wrap; }
+        a { flex: 1; min-width: 8rem; text-align: center; text-decoration: none; background: #60A5FA; color: #0F234B; padding: 12px 16px; border-radius: 16px; font-size: 16px; font-weight: 700; }
+        a.alt { background: #fff; color: #1D4ED8; border: 2px dashed #60A5FA; padding: 10px 14px; }
     </style>
 </head>
 <body>

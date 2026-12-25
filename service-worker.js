@@ -16,7 +16,7 @@
 
 // RELEASE is written by the script too. Every release gets its own cache, so
 // downloading one never touches the files the running app is using.
-const RELEASE = '2f19ee81';
+const RELEASE = '826d5589';
 const CACHE_NAME = `fuel-tracker-v41-${RELEASE}`;
 const FIRST_COMPLETE_SET = 41;
 
@@ -26,32 +26,35 @@ const FIRST_COMPLETE_SET = 41;
 const NETWORK_TIMEOUT_MS = 4000;
 
 const SHELL = {
-    './index.html': '8a98c47a9a5ffb3f',
-    './inventory.html': 'cbdf342bf3448be8',
-    './reset.html': 'a1da5af6b538b17b',
-    './style.css': 'e91090697ba616b6',
-    './app.js': 'e5069699dda9773f',
-    './inventory.js': '75c0f2605b7257a1',
-    './sync-core.js': '46f8a3ac7fab42db',
-    './sync-badge.js': 'ee4621610cabfaef',
+    './index.html': 'a12019f5ce6adaaa',
+    './inventory.html': 'ac66f5467b751cca',
+    './reset.html': '1ed6bbbc8c2366b6',
+    './utilities.css': 'd92b400fbb166da1',
+    './style.css': 'ac3ecbb16cd22051',
+    './app.js': 'cbd33f510932bb77',
+    './inventory.js': '6e9ff309a32b1716',
+    './sync-core.js': '83dca14e303a05d2',
+    './sync-badge.js': '110fd1663cfe8aac',
     './cloud-list.js': 'b2ef7e01283da9e2',
-    './backup.js': '5db1d3dbdc1e552e',
-    './fuel-cycles.js': '522b564c72b580ec',
-    './vehicles.js': 'c8ba9fdedbc43a98',
+    './backup.js': '02a3ded37998c37f',
+    './fuel-cycles.js': '6dca3260935d1c00',
+    './tracking-periods.js': '110564a8d905290d',
+    './vehicle-profile.js': '8cce71b25cf9fe2b',
+    './vehicles.js': 'caa480a6cc01df8f',
     './sw-register.js': 'f0fc7e20252a5133',
-    './manifest.json': 'c06151c499a25a3c',
+    './manifest.json': 'c7d1c7a71c5092e6',
     './icons/favicon.svg': 'c367ebc53e63f22b',
     './icons/apple-touch-icon-180.png': '9a3df5a6a2a90039',
     './icons/icon-192.png': '3fc272be3d82ecbd',
     './icons/icon-512.png': '63b139b9bed3a9a6',
-    './vendor/tailwind.js': '176e894661aa9cdc',
     './vendor/firebase-app.js': 'cad9c0afb80e2dbf',
     './vendor/firebase-auth.js': 'a7a6a88f8edf463b',
     './vendor/firebase-firestore.js': '7cc81764fd7c85db',
-    './vendor/material-symbols.woff2': '34f2c399a0dab994',
-    './vendor/fonts.css': '770b78da498f299e',
-    './vendor/bodoni-moda.woff2': 'c8feeacc014bfa08',
-    './vendor/dm-sans.woff2': 'd44e50f8ba200c26',
+    './vendor/fonts.css': '125eb82abc547115',
+    './vendor/patrick-hand.woff2': '8b53d0eb53b78a55',
+    './vendor/nunito.woff2': '2af868971cf59488',
+    './vendor/nunito-rupee.woff2': '1ab81ad5cf109362',
+    './vendor/fira-code.woff2': '928650deec008f12',
 };
 
 // Changes daily, so it is not part of the set: always asked for fresh, with

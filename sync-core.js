@@ -348,7 +348,8 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
 
     function markers(list, { confirmed }) {
         if (!uid) return;
-        marks = new Map(list.map(m => [m.id, m.deletedAt]));
+        // An offline copy may be older than deletions already confirmed in this session.
+        marks = new Map([...(confirmed ? [] : marks), ...list.map(m => [m.id, m.deletedAt])]);
         if (confirmed) marksState = 'live';
         if (undecided) return;
         try {
@@ -405,8 +406,8 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         const mine = session;
         inFlight.set(id, n);
         let error = null;
+        const deletedAt = marksState === 'unavailable' ? undefined : at || Date.now();
         try {
-            const deletedAt = marksState === 'unavailable' ? undefined : at || Date.now();
             await (op === 'set' ? write(row, { revive: revive && marksState !== 'unavailable' }) : remove(id, deletedAt));
         } catch (err) {
             error = err;
@@ -418,6 +419,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         if (error) failed.set(id, { n, code: error.code || error.message });
         else {
             failed.delete(id);
+            if (op === 'del' && deletedAt) marks.set(id, deletedAt);
             store.settle(id, n, op);
         }
         flush();
@@ -458,5 +460,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         disconnected() { live = false; if (marksState === 'live') marksState = null; changed(); },
         listenFailed(err) { live = false; listenError = err; changed(); },
         isLive: () => live && !undecided,
+        /** Everything is here, everything is sent, and deletions leave a marker. */
+        canDeleteForGood: () => status().state === 'synced' && marksState === 'live',
     };
 }

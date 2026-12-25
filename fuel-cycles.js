@@ -14,7 +14,10 @@
      - A trip reading is the distance since the last main-fuel fill.
      - An odometer reading needs an earlier reading to measure from.
      - Without enough information the distance is unknown, which is not zero.
+     - A cycle never runs from one tracking period into the next.
    ═══════════════════════════════════════════════════════ */
+
+import { resolvePeriods, currentPeriod, FIRST_PERIOD } from './tracking-periods.js';
 
 const FUEL_UNITS = { Petrol: 'L', CNG: 'kg', Diesel: 'L', LPG: 'L' };
 export const FUELS = Object.keys(FUEL_UNITS);
@@ -62,7 +65,7 @@ export function vehicleKey(entry, vehicles) {
 /** The starting reading older versions used for a vehicle name. */
 function oldStart(name, vehicles) {
     const wanted = String(name || '').toLowerCase();
-    const match = wanted && vehicles.find(v => !v.recordName && (v.id.toLowerCase() === wanted || v.type?.toLowerCase() === wanted));
+    const match = wanted && vehicles.find(v => !v.recordName && (v.id.toLowerCase() === wanted || (v.legacyType ?? v.type)?.toLowerCase() === wanted));
     const start = match ? (match.legacyOdometer ?? match.initialOdometer) : undefined;
     if (isNumber(start)) return start;
     return name === 'Scooty' ? OLD_SCOOTY_START : 0;
@@ -109,14 +112,14 @@ function measured(entry, distance) {
  * size of a number decides whether it was an odometer reading. Newer fills in
  * the chain only serve as context; linkVehicle decides everything next to them.
  */
-function linkOldFills(chain, vehicles, odometer, previous) {
+function linkOldFills(chain, vehicles, odometer, previous, isFirstPeriod) {
     const isNew = (e) => Boolean(readLog(e));
     const typed = (e) => {
         const log = readLog(e);
         if (!log) return { odo: e.odometer > 0 ? e.odometer : (odometer.get(e.id) || 0), trip: e.tripEntered };
         return { odo: log.mode === 'odometer' ? log.reading || 0 : 0, trip: log.mode === 'trip' ? log.reading || 0 : 0 };
     };
-    const start = oldStart(chain[0].vehicleType, vehicles);
+    const start = isFirstPeriod ? oldStart(chain[0].vehicleType, vehicles) : 0;
 
     chain.forEach((entry, i) => {
         if (isNew(entry)) return;
@@ -174,8 +177,10 @@ function readingOf(entry, start) {
 }
 
 /** Distance since `before` (the odometer at the last fill, if known) and the odometer now. */
-function step({ mode, reading }, before) {
+function step({ mode, reading }, before, missedBefore) {
     if (reading === null || mode === 'unknown') return { distance: null };
+    // A fill in between was never logged: the last one did not cover all of this distance.
+    if (missedBefore) return { distance: null, odometer: mode === 'odometer' ? reading : undefined };
     if (mode === 'trip') {
         return { distance: reading, odometer: before === undefined ? undefined : round(before + reading, 2) };
     }
@@ -183,11 +188,19 @@ function step({ mode, reading }, before) {
     return { distance, odometer: reading };
 }
 
-function linkVehicle(fills, vehicles, odometer, previous) {
+/** Cycles that can no longer be completed keep their cost, without a distance. */
+const giveUp = (fills) => fills.filter(f => f.status === 'pending').forEach(f => Object.assign(f, unmeasured('unmeasured')));
+
+function linkVehicle(fills, vehicles, odometer, previous, periodOf) {
     const startOf = (fill) => oldStart(fill.vehicleType, vehicles);
-    const seen = [];
+    let seen = [];
     let mainFuel = null;
     for (const fill of fills) {
+        if (seen.length && periodOf.get(seen.at(-1).id) !== periodOf.get(fill.id)) {
+            giveUp(seen);
+            seen = [];
+            mainFuel = null;
+        }
         const log = readLog(fill);
         // An older version on another device logged a fuel that is not the main one.
         if (!log && mainFuel && fill.fuelType !== mainFuel) {
@@ -197,7 +210,7 @@ function linkVehicle(fills, vehicles, odometer, previous) {
         const last = previousFill(seen, fill.fuelType);
         if (log || (last && readLog(last))) {
             if (last && !readLog(last) && !isRealOdometer(odometer.get(last.id), startOf(last))) odometer.delete(last.id);
-            const now = step(readingOf(fill, startOf(fill)), last && odometer.get(last.id));
+            const now = step(readingOf(fill, startOf(fill)), last && odometer.get(last.id), fill.missedBefore === true);
             if (last) {
                 Object.assign(last, now.distance === null ? unmeasured('unmeasured') : measured(last, now.distance));
                 previous.set(fill.id, last.id);
@@ -210,7 +223,7 @@ function linkVehicle(fills, vehicles, odometer, previous) {
         seen.push(fill);
     }
     // Nothing can end a cycle that a later fill of another main fuel has passed by.
-    seen.slice(0, -1).filter(f => f.status === 'pending').forEach(f => Object.assign(f, unmeasured('unmeasured')));
+    giveUp(seen.slice(0, -1));
 }
 
 function groupBy(list, keyOf) {
@@ -226,6 +239,7 @@ function groupBy(list, keyOf) {
 /**
  * Links every fill to the distance it was measured by.
  * `odometer`: reading at a fill, typed or worked out. `previous`: which fill a fill completed.
+ * `periodOf`: the tracking period a fill is in.
  */
 export function linkFills(rows, vehicles) {
     const entries = rows.map(r => completeRow(r, vehicles));
@@ -237,14 +251,21 @@ export function linkFills(rows, vehicles) {
         Object.assign(e, unmeasured('support'));
         if (!readLog(e)) e.tripEntered = 0;
     }
+    const perVehicle = groupBy(entries, e => vehicleKey(e, vehicles));
+    const periodOf = new Map(perVehicle.flatMap(own => [...resolvePeriods(own)]));
     const fills = entries.filter(e => !isExtra(e));
-    for (const chain of groupBy(fills, e => `${vehicleKey(e, vehicles)}_${e.fuelType}`)) {
-        linkOldFills(chain.sort(byTime), vehicles, odometer, previous);
+    for (const chain of groupBy(fills, e => `${vehicleKey(e, vehicles)}_${e.fuelType}_${periodOf.get(e.id)}`)) {
+        linkOldFills(chain.sort(byTime), vehicles, odometer, previous, periodOf.get(chain[0].id) === FIRST_PERIOD);
     }
-    for (const own of groupBy(fills, e => vehicleKey(e, vehicles))) {
-        if (own.some(readLog)) linkVehicle(own.sort(byTime), vehicles, odometer, previous);
+    for (const all of perVehicle) {
+        const own = all.filter(e => !isExtra(e)).sort(byTime);
+        const vehicle = vehicles.find(v => v.id === vehicleKey(all[0], vehicles));
+        const now = currentPeriod(vehicle, all).id;
+        if (own.some(readLog) || now !== FIRST_PERIOD) linkVehicle(own, vehicles, odometer, previous, periodOf);
+        // Started fresh since the last fill: what was open then stays without a distance.
+        if (own.length && periodOf.get(own.at(-1).id) !== now) giveUp(own);
     }
-    return { entries, odometer, previous };
+    return { entries, odometer, previous, periodOf };
 }
 
 /**
@@ -262,7 +283,8 @@ export function previewFill(rows, draft, vehicles) {
     const warnings = [];
     if (log?.role === 'primary' && log.reading !== null) {
         const next = nextId && readingOf(byId.get(nextId), oldStart(byId.get(nextId).vehicleType, vehicles));
-        const start = vehicles.find(v => v.id === log.vehicleId)?.initialOdometer;
+        const vehicle = vehicles.find(v => v.id === log.vehicleId);
+        const start = vehicle?.periods?.find(p => p.id === draft.period)?.baseline ?? vehicle?.initialOdometer;
         if (log.mode === 'odometer') {
             if (before !== undefined && log.reading < before) warnings.push('lower');
             else if (isNumber(start) && log.reading < start) warnings.push('below-start');
@@ -272,6 +294,35 @@ export function previewFill(rows, draft, vehicles) {
         if (closed?.distanceDriven > LARGE_DISTANCE_KM) warnings.push('large');
     }
     return { closed, before, warnings };
+}
+
+// ─── Typing only the last three digits of an odometer ───
+
+const SUFFIX_DIGITS = 3;
+const BLOCK = 10 ** SUFFIX_DIGITS;
+
+/** The digits that rarely change, shown in front of the field. Empty when there are none. */
+export const odometerPrefix = (before) => (before >= BLOCK ? String(Math.floor(before / BLOCK)) : '');
+
+/**
+ * The full reading behind what was typed. `status`:
+ *   full        typed completely
+ *   suffix      the last three digits, on from the last reading
+ *   crossing    the last three digits only fit after the next thousand: confirm
+ *   ambiguous   this vehicle's usual distance would also fit a thousand further: confirm
+ *   incomplete  one or two digits, which could mean anything
+ */
+export function expandOdometer(text, before, longestCycle = 0) {
+    const typed = String(text).trim();
+    const value = Number(typed);
+    if (typed === '' || !(value >= 0)) return { reading: null, status: 'empty' };
+    const whole = typed.split('.')[0];
+    if (!odometerPrefix(before) || whole.length > SUFFIX_DIGITS) return { reading: value, status: 'full' };
+    if (whole.length < SUFFIX_DIGITS) return { reading: null, status: 'incomplete' };
+    const near = round(Math.floor(before / BLOCK) * BLOCK + value, 2);
+    if (near < before) return { reading: near + BLOCK, status: 'crossing' };
+    const isAmbiguous = near + BLOCK - before <= longestCycle;
+    return { reading: near, status: isAmbiguous ? 'ambiguous' : 'suffix' };
 }
 
 // ─── Money ───

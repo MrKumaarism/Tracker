@@ -469,6 +469,24 @@ test('nothing is uploaded until the deletions are known', async () => {
     assert.deepStrictEqual(cloud.ids('A'), ['a']);
 });
 
+test('an outdated offline copy cannot bring back a deletion the server has confirmed', async () => {
+    const cloud = fakeCloud();
+    cloud.put('A', row('x', 1)); cloud.put('A', row('y', 1));
+    const d = await device(cloud, 'A', {}, marked);
+    await both(d);
+    const outdated = cloud.docs('A');
+    d.sync.commit({ del: ['x'] });
+    await settle();
+    d.sync.markers([], { confirmed: false });
+    d.sync.snapshot(outdated, { confirmed: false });
+    assert.deepStrictEqual(d.ids(), ['y']);
+    assert.deepStrictEqual(cloud.ids('A'), ['y']);
+    // Restoring it afterwards still works.
+    d.sync.commit({ set: [row('x', 1)], revive: true });
+    await settle(); await both(d);
+    assert.deepStrictEqual(d.ids(), ['x', 'y']);
+});
+
 test('when markers cannot be read, syncing carries on without them', async () => {
     const cloud = fakeCloud();
     const d = await device(cloud, 'A', {}, marked);

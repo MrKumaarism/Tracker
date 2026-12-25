@@ -3,7 +3,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
-import { initSyncBadge } from "./sync-badge.js";
+import { initSyncBadge, wasSignedIn, rememberSignIn } from "./sync-badge.js";
 
 // ponytail: config duplicated from app.js on purpose — fuel tracker stays untouched.
 const firebaseConfig = {
@@ -250,6 +250,7 @@ const dbFirestore = initializeFirestore(app, {
         bindEvents();
         initNavigation();
         initAuth();
+        $('main').classList.remove('is-loading');
         if (new URLSearchParams(location.search).has('selfcheck')) selfCheck();
     }
 
@@ -543,8 +544,8 @@ const dbFirestore = initializeFirestore(app, {
         if (!unitEl.value) unitEl.value = history.latest.unit || '';
 
         const lines = history.rows.slice(0, LOOKUP_ROWS).map((entry, i) => `
-            <div class="flex items-baseline justify-between gap-sm text-xs">
-                <span class="font-bold text-on-surface-variant uppercase tracking-widest w-14 shrink-0">${i === 0 ? 'Last' : 'Before'}</span>
+            <div class="flex items-baseline justify-between gap-sm text-xs whitespace-nowrap">
+                <span class="font-bold text-on-surface-variant w-14 shrink-0">${i === 0 ? 'Last' : 'Before'}</span>
                 <span class="font-bold text-on-surface">₹${fmt(priceOf(entry))}${entry.unit ? ` <span class="font-normal text-on-surface-variant">/ ${escapeHtml(entry.unit)}</span>` : ''}</span>
                 <span class="text-on-surface-variant ml-auto">${formatStamp(stampOf(entry))}</span>
                 ${entry.store ? `<span class="text-on-surface-variant truncate max-w-[8rem]">${escapeHtml(entry.store)}</span>` : ''}
@@ -552,13 +553,13 @@ const dbFirestore = initializeFirestore(app, {
 
         panel.innerHTML = `
             <div class="flex items-center justify-between gap-sm">
-                <span class="text-[10px] font-bold text-on-surface uppercase tracking-widest">
+                <span class="text-xs font-bold text-on-surface">
                     ${escapeHtml(history.latest.productName)} · bought ${history.count} ${history.count === 1 ? 'time' : 'times'}
                 </span>
                 <span class="text-on-surface-variant">${sparkline(history.sparkline)}</span>
             </div>
             <div class="flex flex-col gap-1">${lines}</div>
-            <div class="flex flex-wrap gap-x-md gap-y-1 text-[10px] font-bold text-on-surface-variant uppercase tracking-widest border-t border-dashed border-outline-variant pt-sm">
+            <div class="flex flex-wrap gap-x-md gap-y-1 label border-t border-dashed border-outline-variant pt-sm">
                 <span>Low ₹${fmt(history.min)}</span>
                 <span>High ₹${fmt(history.max)}</span>
                 <span>Avg3 ₹${fmt(history.avg3)}</span>
@@ -570,10 +571,29 @@ const dbFirestore = initializeFirestore(app, {
     // ═══════════════════════════════════════════════════════
     //  AUTH + DATA
     // ═══════════════════════════════════════════════════════
+    /** Whatever was being asked, typed or searched was about the account before. */
+    function closeAccountWork() {
+        $('#confirmOverlay').classList.add('hidden');
+        $('#confirmYes').onclick = $('#confirmNo').onclick = null;
+        $('#toast').classList.remove('toast-show');
+        clearTimeout(searchTimer);
+        searchTerm = searchInput.value = '';
+        activeCategory = 'All';
+        writeStateToUrl();
+        resetForm();
+    }
+
+    let accountKnown = false;    // has Google said who is signed in yet?
     function initAuth() {
         // What is on this device shows at once; the account catches up after.
+        updateAuthUI(wasSignedIn());
         showLocalData();
         onAuthStateChanged(auth, (user) => {
+            rememberSignIn(Boolean(user));
+            const isSwitch = accountKnown ? user?.uid !== currentUser?.uid
+                : Boolean(user && store.owner() && !store.unclaimed() && store.owner() !== user.uid);
+            accountKnown = true;
+            if (isSwitch) closeAccountWork();
             if (unsubscribeSnapshot) unsubscribeSnapshot();
             unsubscribeSnapshot = null;
             sync.stop();
@@ -618,12 +638,12 @@ const dbFirestore = initializeFirestore(app, {
         paintSyncBadge();
     }
 
-    function updateAuthUI() {
-        const icon = currentUser ? 'logout' : 'login';
-        if ($('#sidebarLoginText')) $('#sidebarLoginText').textContent = currentUser ? 'Logout' : 'Sign in with Google';
-        if ($('#mobileLoginText')) $('#mobileLoginText').textContent = currentUser ? 'Logout' : 'Login';
-        if ($('#sidebarLoginIcon')) $('#sidebarLoginIcon').textContent = icon;
-        if ($('#mobileLoginIcon')) $('#mobileLoginIcon').textContent = icon;
+    function updateAuthUI(isSignedIn = Boolean(currentUser)) {
+        const icon = isSignedIn ? 'logout' : 'login';
+        if ($('#sidebarLoginText')) $('#sidebarLoginText').textContent = isSignedIn ? 'Logout' : 'Sign in with Google';
+        if ($('#mobileLoginText')) $('#mobileLoginText').textContent = isSignedIn ? 'Logout' : 'Login';
+        if ($('#sidebarLoginIcon')) $('#sidebarLoginIcon').dataset.icon = icon;
+        if ($('#mobileLoginIcon')) $('#mobileLoginIcon').dataset.icon = icon;
     }
 
     async function handleLoginClick() {
@@ -690,11 +710,7 @@ const dbFirestore = initializeFirestore(app, {
         $$('.nav-link').forEach(l => l.classList.toggle('active', l.dataset.page === page));
         $$('.bottom-nav-link').forEach(l => l.classList.toggle('active', l.dataset.page === page));
 
-        const titles = { log: 'Log', dashboard: 'Dashboard' };
-        const headerTitle = $('#headerPageTitle');
-        if (headerTitle) headerTitle.textContent = titles[page] || '';
-
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        window.scrollTo(0, 0);
     }
 
     // ═══════════════════════════════════════════════════════
@@ -869,10 +885,8 @@ const dbFirestore = initializeFirestore(app, {
         submitBtn.disabled = state !== 'idle';
         submitBtn.setAttribute('aria-busy', String(state === 'saving'));
         submitBtn.classList.toggle('opacity-70', state === 'saving');
-        submitBtn.classList.toggle('bg-primary', state !== 'saved');
-        submitBtn.classList.toggle('bg-secondary', state === 'saved');
-        submitBtn.classList.toggle('text-on-primary', state !== 'saved');
-        submitBtn.classList.toggle('text-on-secondary', state === 'saved');
+        submitBtn.classList.toggle('btn-primary', state !== 'saved');
+        submitBtn.classList.toggle('btn-secondary', state === 'saved');
 
         if (state === 'saving') submitText.textContent = 'Saving...';
         else if (state === 'saved') submitText.textContent = '✓ Saved';
@@ -943,7 +957,7 @@ const dbFirestore = initializeFirestore(app, {
         if (!categories.includes(activeCategory)) activeCategory = 'All';
 
         filterBar.innerHTML = categories.map(c =>
-            `<button type="button" data-cat="${escapeHtml(c)}" class="filter-pill ${c === activeCategory ? 'active' : ''} px-md py-xs rounded-full text-[11px] font-bold uppercase tracking-wider whitespace-nowrap">${escapeHtml(c)}</button>`
+            `<button type="button" data-cat="${escapeHtml(c)}" class="filter-pill ${c === activeCategory ? 'active' : ''}">${escapeHtml(c)}</button>`
         ).join('');
     }
 
@@ -992,7 +1006,7 @@ const dbFirestore = initializeFirestore(app, {
         const up = entry.deltaPct > 0;
         const flat = entry.deltaPct === 0;
         const arrow = flat ? '—' : up ? '▲' : '▼';
-        const tone = flat ? 'text-on-surface-variant' : up ? 'text-error' : 'text-secondary';
+        const tone = flat ? 'text-on-surface-variant' : up ? 'text-error' : 'text-success';
         return `<span class="${tone} font-bold">${arrow} ${Math.abs(entry.deltaPct).toFixed(1)}%</span>
                 <span class="text-on-surface-variant">· was ₹${fmt(entry.previousPrice)} on ${formatStamp(entry.previousStamp, true)}</span>`;
     }
@@ -1002,23 +1016,23 @@ const dbFirestore = initializeFirestore(app, {
         <tr class="border-b border-outline-variant align-top">
             <td class="py-sm pr-md">
                 <div class="font-bold text-on-surface">${escapeHtml(entry.productName)}</div>
-                <div class="text-[11px] flex flex-wrap gap-x-1">${deltaMarkup(entry)}</div>
-                ${entry.notes ? `<div class="text-[11px] text-on-surface-variant italic mt-xs">${escapeHtml(entry.notes)}</div>` : ''}
+                <div class="text-xs flex flex-wrap gap-x-1">${deltaMarkup(entry)}</div>
+                ${entry.notes ? `<div class="hint italic mt-xs">${escapeHtml(entry.notes)}</div>` : ''}
             </td>
             <td class="py-sm px-md text-on-surface-variant">${escapeHtml(entry.category)}</td>
             <td class="py-sm px-md text-on-surface-variant">${escapeHtml(entry.unit)}</td>
             <td class="py-sm px-md text-right font-bold text-on-surface whitespace-nowrap">₹${fmt(entry.price)}</td>
             <td class="py-sm px-md text-on-surface-variant whitespace-nowrap">
                 ${formatStamp(entry.stamp)}
-                ${entry.store ? `<div class="text-[11px]">${escapeHtml(entry.store)}</div>` : ''}
+                ${entry.store ? `<div class="text-xs">${escapeHtml(entry.store)}</div>` : ''}
             </td>
             <td class="py-sm pl-md">
                 <div class="flex gap-xs justify-end">
-                    <button data-edit="${entry.id}" class="p-xs text-on-surface-variant hover:text-primary transition-colors" aria-label="Edit ${escapeHtml(entry.productName)}">
-                        <span class="material-symbols-outlined text-[18px]">edit</span>
+                    <button data-edit="${entry.id}" class="icon-btn" aria-label="Edit ${escapeHtml(entry.productName)}">
+                        <span class="icon text-[18px]" data-icon="edit" aria-hidden="true"></span>
                     </button>
-                    <button data-del="${entry.id}" class="p-xs text-on-surface-variant hover:text-error transition-colors" aria-label="Delete ${escapeHtml(entry.productName)}">
-                        <span class="material-symbols-outlined text-[18px]">delete</span>
+                    <button data-del="${entry.id}" class="icon-btn icon-btn-danger" aria-label="Delete ${escapeHtml(entry.productName)}">
+                        <span class="icon text-[18px]" data-icon="delete" aria-hidden="true"></span>
                     </button>
                 </div>
             </td>
@@ -1027,26 +1041,26 @@ const dbFirestore = initializeFirestore(app, {
 
     function card(entry) {
         return `
-        <div class="ticket-card p-md flex flex-col gap-xs">
+        <div class="card flex flex-col gap-xs">
             <div class="flex items-start justify-between gap-sm">
                 <span class="text-sm font-bold text-on-surface min-w-0 truncate">${escapeHtml(entry.productName)}</span>
                 <span class="text-base font-bold text-on-surface shrink-0">₹${fmt(entry.price)}</span>
             </div>
-            <div class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">
+            <div class="label">
                 ${escapeHtml(entry.category)} · ${escapeHtml(entry.unit)}
             </div>
-            <div class="text-[11px] text-on-surface-variant">
+            <div class="hint">
                 ${formatStamp(entry.stamp)}${entry.store ? ' · ' + escapeHtml(entry.store) : ''}
             </div>
-            ${entry.notes ? `<div class="text-[11px] text-on-surface-variant italic">${escapeHtml(entry.notes)}</div>` : ''}
+            ${entry.notes ? `<div class="hint italic">${escapeHtml(entry.notes)}</div>` : ''}
             <div class="flex items-center justify-between gap-sm pt-xs border-t border-dashed border-outline-variant">
-                <div class="text-[11px] flex flex-wrap gap-x-1">${deltaMarkup(entry)}</div>
+                <div class="text-xs flex flex-wrap gap-x-1">${deltaMarkup(entry)}</div>
                 <div class="flex gap-xs shrink-0">
-                    <button data-edit="${entry.id}" class="p-xs text-on-surface-variant hover:text-primary transition-colors" aria-label="Edit ${escapeHtml(entry.productName)}">
-                        <span class="material-symbols-outlined text-[18px]">edit</span>
+                    <button data-edit="${entry.id}" class="icon-btn" aria-label="Edit ${escapeHtml(entry.productName)}">
+                        <span class="icon text-[18px]" data-icon="edit" aria-hidden="true"></span>
                     </button>
-                    <button data-del="${entry.id}" class="p-xs text-on-surface-variant hover:text-error transition-colors" aria-label="Delete ${escapeHtml(entry.productName)}">
-                        <span class="material-symbols-outlined text-[18px]">delete</span>
+                    <button data-del="${entry.id}" class="icon-btn icon-btn-danger" aria-label="Delete ${escapeHtml(entry.productName)}">
+                        <span class="icon text-[18px]" data-icon="delete" aria-hidden="true"></span>
                     </button>
                 </div>
             </div>
@@ -1125,10 +1139,8 @@ const dbFirestore = initializeFirestore(app, {
         $('#confirmMessage').textContent = message;
         yesBtn.textContent = yes;
         noBtn.textContent = no;
-        yesBtn.classList.toggle('bg-error', destructive);
-        yesBtn.classList.toggle('text-on-error', destructive);
-        yesBtn.classList.toggle('bg-primary', !destructive);
-        yesBtn.classList.toggle('text-on-primary', !destructive);
+        yesBtn.classList.toggle('btn-danger', destructive);
+        yesBtn.classList.toggle('btn-primary', !destructive);
         overlay.classList.remove('hidden');
         // Assigned, not added, so nothing is left over from a previous confirm.
         yesBtn.onclick = () => { overlay.classList.add('hidden'); onConfirm(); };

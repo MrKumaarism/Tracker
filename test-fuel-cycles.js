@@ -178,3 +178,32 @@ test('the preview matches what saving does, and flags what to confirm', async ()
     assert.deepStrictEqual(check('unknown', null), [null, []]);
     assert.deepStrictEqual(previewFill([], fill(1, 'odometer', 100), [used]).warnings, ['below-start']);
 });
+
+test('a missed fill keeps the reading but not a distance that spans two purchases', async () => {
+    const { linkFills } = await load();
+    const fill = await maker();
+    const missed = { plain: { missedBefore: true } };
+    assert.deepStrictEqual(show(linkFills([fill(1, 'odometer', 1000), fill(9, 'odometer', 1600, missed), fill(12, 'odometer', 1750)], [cng]).entries),
+        [['unmeasured', null], ['completed', 150], ['pending', null]]);
+    assert.deepStrictEqual(show(linkFills([fill(1, 'trip'), fill(9, 'trip', 200, missed), fill(12, 'trip', 90)], [cng]).entries),
+        [['unmeasured', null], ['completed', 90], ['pending', null]]);
+});
+
+test('typing the last three digits gives the full odometer reading', async () => {
+    const { expandOdometer, odometerPrefix } = await load();
+    const read = (text, before, longest) => { const r = expandOdometer(text, before, longest); return [r.reading, r.status]; };
+    assert.strictEqual(odometerPrefix(52340), '52');
+    assert.deepStrictEqual([odometerPrefix(940), odometerPrefix(undefined), odometerPrefix(1000), odometerPrefix(123456.7)], ['', '', '1', '123']);
+    assert.deepStrictEqual(read('615', 52340), [52615, 'suffix']);
+    assert.deepStrictEqual(read('615.5', 52340), [52615.5, 'suffix']);
+    assert.deepStrictEqual(read('340', 52340), [52340, 'suffix']);
+    assert.deepStrictEqual(read('050', 68950), [69050, 'crossing']);
+    assert.deepStrictEqual(read('120', 99850), [100120, 'crossing']);
+    assert.deepStrictEqual(read('615', 52340, 1300), [52615, 'ambiguous']);
+    assert.deepStrictEqual(read('52615', 52340), [52615, 'full']);
+    assert.deepStrictEqual(read('41000', 52340), [41000, 'full'], 'a lower full reading is left to the usual warning');
+    assert.deepStrictEqual(read('90', 940), [90, 'full']);
+    for (const [text, status] of [['', 'empty'], ['6', 'incomplete'], ['61', 'incomplete'], ['-5', 'empty'], ['x', 'empty']]) {
+        assert.deepStrictEqual(read(text, 52340), [null, status], text);
+    }
+});

@@ -28,11 +28,24 @@ export function describePrivacy({ signedIn, settingsSync }) {
     return settingsSync === false ? `${synced} Vehicles and fuel cities are saved on this device only; a backup includes them.` : synced;
 }
 
+// Who is signed in is only known a moment after the page opens. Until then the
+// buttons show what was true last time, so they do not change under a finger.
+const SIGNED_IN_KEY = 'tracker_signed_in';
+export const wasSignedIn = () => localStorage.getItem(SIGNED_IN_KEY) === '1';
+
+export function rememberSignIn(isSignedIn) {
+    try {
+        localStorage.setItem(SIGNED_IN_KEY, isSignedIn ? '1' : '0');
+    } catch (err) {
+        console.error('Sign-in state not remembered:', err);
+    }
+}
+
 export function initSyncBadge({ getStatus, onRetry }) {
     const badge = document.createElement('button');
     badge.type = 'button';
     badge.className = 'offline-badge';
-    badge.innerHTML = '<span class="material-symbols-outlined text-[16px]" aria-hidden="true"></span><span></span>';
+    badge.innerHTML = '<span class="icon" aria-hidden="true"></span><span></span>';
     const [icon, text] = badge.children;
     document.body.appendChild(badge);
     badge.addEventListener('click', onRetry);
@@ -62,7 +75,7 @@ export function initSyncBadge({ getStatus, onRetry }) {
         }
         const shown = message();
         badge.classList.toggle('is-visible', Boolean(shown));
-        if (shown) [icon.textContent, text.textContent] = shown;
+        if (shown) [icon.dataset.icon, text.textContent] = shown;
     }
 
     window.addEventListener('online', paint);

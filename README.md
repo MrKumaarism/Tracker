@@ -14,7 +14,6 @@ A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) buil
 - **Auto Average**: Calculates `km/L` or `km/kg` in real-time as you type
 - **Summary Stats**: Total KM, fuel consumed, amount spent, overall mileage
 - **History**: Filterable table (desktop) + responsive cards (mobile)
-- **Dark / Light Theme** with persistent preference
 - **Export** data as JSON or CSV
 - **Import** data from a JSON backup
 - **Offline Support** via Service Worker
@@ -28,10 +27,13 @@ A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) buil
 ```
 fuel-tracker/
 ├── index.html          # Main page
-├── style.css           # Styles & design system
+├── style.css           # Design system: colours, fonts and shared components
+├── utilities.css       # Generated layout classes and icons (scripts/build-css.js)
 ├── app.js              # Application logic
 ├── fuel-cycles.js      # How fills are linked into distances and costs
-├── vehicles.js         # Vehicle identity and setup
+├── vehicles.js         # Vehicle identity, setup and merging between devices
+├── tracking-periods.js # Start Fresh and figures per period
+├── vehicle-profile.js  # Markup of the vehicle profile
 ├── manifest.json       # PWA manifest
 ├── service-worker.js   # Offline caching
 ├── README.md
@@ -106,6 +108,8 @@ Then open [http://localhost:8000](http://localhost:8000)
 | **Vehicles and fuel cities** | Saved on the device. They reach your account only if the Firestore rules allow `users/{uid}/settings` |
 | **Shared devices** | Each Google account sees only its own data |
 | **Deleting** | A deleted entry is removed from your account and your other devices. Its ID and deletion time are kept so an old copy cannot bring it back |
+| **Archiving a vehicle** | It leaves the fuel form and keeps its history. It can be restored |
+| **Resetting or deleting a vehicle** | Deletes its fills for good. If you are signed in, this needs a connection and a finished sync, so no device can bring them back |
 | **Backup** | "Full Backup" on the Data page saves fuel entries, vehicles, fuel cities and items in one JSON file |
 | **Restore** | "Restore Backup" adds what is missing. Older JSON exports still work |
 
@@ -113,10 +117,22 @@ Then open [http://localhost:8000](http://localhost:8000)
 
 ---
 
+## 🎨 Design
+
+- The look follows the DoodlePad design system: ivory paper, dashed white cards, Patrick Hand headings, Nunito text.
+- Colours, shadows and fonts are chosen once, as variables at the top of `style.css`. Use its components (`.btn`, `.card`, `.field`, `.choice`, `.stamp`) before adding new ones.
+- Text on the bright brand colours is dark, because white on them is too hard to read. `test-design.js` checks the contrast.
+- After adding a class or an icon (`scripts/icons.js`), run `node scripts/build-css.js`, then `node scripts/update-shell.js`.
+- Fonts and icons are part of the app, so they work offline.
+
+---
+
 ## 🧮 How Distance Is Measured
 
 - A fill of a vehicle's **main fuel** ends the previous cycle and starts the next. Fills of an **additional fuel** only add cost.
 - **Trip meter**: the distance since the last main-fuel fill. **Odometer**: the difference from the last reading. **Not sure**: the cost is kept and the distance stays unknown.
+- With an odometer, type only the last three digits. The app shows the full reading and asks when it is not certain.
+- **Start Fresh** begins a new tracking period. Every fill stores its period, so nothing is measured across two periods, on any device.
 - Each fill stores what was typed and what it meant (`log`), so changing a vehicle's settings never changes past fills.
 - Fills from older versions have no `log`. They keep the rules and results they always had.
 
@@ -141,7 +157,7 @@ Once installed, the app works **offline** — no internet required after the fir
 ## 🛠️ Tech Stack
 
 - **HTML5** — semantic structure
-- **CSS3** — custom properties, grid, flexbox, glassmorphism
+- **CSS3** — custom properties, layers, grid, flexbox
 - **Vanilla JavaScript** — zero dependencies
 - **localStorage** — your data on the device
 - **Firebase Auth + Firestore** — optional Google sign-in and sync

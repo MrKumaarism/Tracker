@@ -18,12 +18,14 @@ const isMaybeAmount = (v) => v === undefined || v === null || isAmount(v);
 const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 const listOf = (v) => (Array.isArray(v) ? v : []);
 
-export function buildBackup({ entries, vehicles, cities, purchases, recovered }) {
+/** `account`: id of the Google account the data belongs to, or null when it never had one. */
+export function buildBackup({ entries, vehicles, archivedVehicles = [], cities, purchases, recovered, account = null }) {
     return {
         format: FORMAT,
         version: VERSION,
         exportedAt: new Date().toISOString(),
-        entries, vehicles, cities, purchases, recovered,
+        account,
+        entries, vehicles, archivedVehicles, cities, purchases, recovered,
     };
 }
 
@@ -66,11 +68,30 @@ export function readBackup(data) {
     const entries = pick(source.entries, isFill).map(withSafeId);
     const purchases = pick(source.purchases, isPurchase).map(withSafeId);
     const vehicles = pick(source.vehicles, isVehicle).map(withSafeIcon);
+    const archivedVehicles = pick(source.archivedVehicles, isVehicle).map(withSafeIcon);
     const cities = readCities(source.cities);
 
-    if (!entries.length && !purchases.length && !vehicles.length && !cities) throw new Error('No entries found in this file');
-    const total = listOf(source.entries).length + listOf(source.purchases).length + listOf(source.vehicles).length;
-    return { entries, purchases, vehicles, cities, rejected: total - entries.length - purchases.length - vehicles.length };
+    if (!entries.length && !purchases.length && !vehicles.length && !archivedVehicles.length && !cities) throw new Error('No entries found in this file');
+    const total = [source.entries, source.purchases, source.vehicles, source.archivedVehicles].reduce((n, list) => n + listOf(list).length, 0);
+    const kept = entries.length + purchases.length + vehicles.length + archivedVehicles.length;
+    const account = isText(source.account) ? source.account : null;
+    return { entries, purchases, vehicles, archivedVehicles, cities, account, rejected: total - kept };
+}
+
+/**
+ * May this file be restored here? One person can have several accounts, and
+ * their records must never end up in each other.
+ *   ok             it belongs to the account shown here
+ *   claim          nothing is here yet: the device takes over the file's account
+ *   unknown        the file does not say (older versions): the person decides
+ *   sign-in        entries without an account are here: sign in to the file's first
+ *   other-account  it belongs to another account
+ */
+export function restoreTarget(account, { signedInAs, owner, isEmpty }) {
+    if (!account) return 'unknown';
+    const here = signedInAs || (owner === '?' ? null : owner);
+    if (here) return here === account ? 'ok' : 'other-account';
+    return isEmpty ? 'claim' : 'sign-in';
 }
 
 const editedAt = (row) => row.updatedAt || row.createdAt || 1;

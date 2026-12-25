@@ -10,12 +10,12 @@ const car = { id: 'Car', name: 'Car', type: 'Car', initialOdometer: 100, fuelTyp
 test('everything in a backup comes back unchanged', async () => {
     const { buildBackup, readBackup } = await load();
     const data = {
-        entries: [fill('a', { odometer: 45000, future: 'kept' })], vehicles: [car],
+        entries: [fill('a', { odometer: 45000, future: 'kept' })], vehicles: [car], archivedVehicles: [{ ...car, id: 'Old', name: 'Old' }],
         cities: { Petrol: 'delhi', CNG: 'noida' }, purchases: [buy('p')],
         recovered: { fuel: [fill('gone')], inventory: [] },
     };
     const back = readBackup(JSON.parse(JSON.stringify(buildBackup(data))));
-    for (const key of ['entries', 'vehicles', 'cities', 'purchases']) assert.deepStrictEqual(back[key], data[key], key);
+    for (const key of ['entries', 'vehicles', 'archivedVehicles', 'cities', 'purchases']) assert.deepStrictEqual(back[key], data[key], key);
     assert.strictEqual(back.rejected, 0);
 });
 
@@ -54,4 +54,20 @@ test('restoring adds what is missing and never undoes a newer edit', async () =>
 
     const merged = addVehicles([{ ...car, initialOdometer: 7 }], [car, { ...car, id: 'B', name: 'B' }]);
     assert.deepStrictEqual(merged.map(v => [v.name, v.initialOdometer]), [['Car', 7], ['B', 100]]);
+});
+
+test('a backup goes back only to the account it came from', async () => {
+    const { buildBackup, readBackup, restoreTarget } = await load();
+    const from = (account) => readBackup(JSON.parse(JSON.stringify(buildBackup({ entries: [fill('a')], account })))).account;
+    assert.deepStrictEqual([from('A'), from(null), readBackup([fill('a')]).account], ['A', null, null]);
+
+    const target = (account, now) => restoreTarget(account, { signedInAs: null, owner: null, isEmpty: true, ...now });
+    assert.strictEqual(target('A', { signedInAs: 'A', owner: 'A', isEmpty: false }), 'ok');
+    assert.strictEqual(target('A', { signedInAs: 'B', owner: 'B' }), 'other-account');
+    assert.strictEqual(target('A', { owner: 'A', isEmpty: false }), 'ok', 'signed out, but still this account\'s copy');
+    assert.strictEqual(target('A', { owner: 'B', isEmpty: false }), 'other-account');
+    assert.strictEqual(target('A', {}), 'claim', 'an empty device becomes that account\'s');
+    assert.strictEqual(target('A', { isEmpty: false }), 'sign-in', 'not mixed with entries made here');
+    assert.strictEqual(target('A', { owner: '?', isEmpty: false }), 'sign-in');
+    for (const now of [{}, { signedInAs: 'B', owner: 'B' }]) assert.strictEqual(target(null, now), 'unknown', 'older files do not say');
 });

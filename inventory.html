@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="description" content="A personal price-history database. Log what you buy, see what it used to cost, and compare before you buy again.">
-    <meta name="theme-color" content="#2d2d2d">
+    <meta name="theme-color" content="#FFFFF0">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <title>Inventory — Product Price History</title>
@@ -15,219 +15,127 @@
     <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon-180.png?v=2">
     <meta name="apple-mobile-web-app-title" content="Inventory">
 
-    <!-- Tailwind, vendored. The CDN copy is unreachable offline and a
-         missing Tailwind means no layout at all, not just no styling. -->
-    <script src="vendor/tailwind.js"></script>
-    <script>
-    tailwind.config = {
-        theme: {
-            extend: {
-                colors: {
-                    /* Notebook Tabs — outer dark shell, cream paper pages */
-                    background: "#2d2d2d",
-                    surface: "#f8f6f1",
-                    "surface-container-lowest": "#fdfcf9",
-                    "surface-container": "#f2efe8",
-                    "surface-container-low": "#f5f3ed",
-                    "surface-container-high": "#e9e5db",
-
-                    "on-background": "#f8f6f1",
-                    "on-surface": "#1a1a1a",
-                    "on-surface-variant": "#5a5a5a",
-
-                    primary: "#2d2d2d",
-                    "on-primary": "#98d4bb",
-                    "primary-container": "#98d4bb",
-                    "on-primary-container": "#1a1a1a",
-
-                    secondary: "#7b6aa8",
-                    "on-secondary": "#f8f6f1",
-                    "secondary-container": "#c7b8ea",
-                    "on-secondary-container": "#1a1a1a",
-
-                    error: "#b3455e",
-                    "on-error": "#f8f6f1",
-                    "error-container": "#f4b8c5",
-
-                    "inverse-surface": "#1a1a1a",
-                    "inverse-on-surface": "#f8f6f1",
-
-                    outline: "#1a1a1a",
-                    "outline-variant": "#d8d3c5",
-
-                    "tab-1": "#98d4bb",
-                    "tab-2": "#c7b8ea",
-                    "tab-3": "#f4b8c5",
-                    "tab-4": "#a8d8ea",
-                    "tab-5": "#ffe6a7"
-                },
-                borderRadius: {
-                    DEFAULT: "8px",
-                    lg: "8px",
-                    xl: "8px",
-                    "2xl": "8px",
-                    full: "9999px",
-                },
-                spacing: {
-                    gutter: "16px",
-                    sm: "8px",
-                    xs: "4px",
-                    unit: "4px",
-                    lg: "24px",
-                    md: "16px",
-                    "container-margin": "16px",
-                    xl: "32px",
-                },
-                fontFamily: {
-                    sans: ["'DM Sans'", "system-ui", "sans-serif"],
-                    display: ["'Bodoni Moda'", "Georgia", "serif"],
-                    mono: ["'JetBrains Mono'", "ui-monospace", "monospace"],
-                },
-            },
-        },
-    };
-    </script>
-
-    <!-- Fonts -->
-    <!-- Material Symbols is vendored (see style.css) because every icon in the
-         UI depends on it. DM Sans / Bodoni stay remote and fall back to the
-         system stack offline. -->
+    <!-- Loaded first so text never changes its font on screen. -->
+    <link rel="preload" href="vendor/nunito.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="vendor/patrick-hand.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="vendor/fonts.css">
-
+    <!-- utilities.css is generated: node scripts/build-css.js -->
+    <link rel="stylesheet" href="utilities.css">
     <link rel="stylesheet" href="style.css">
 
     <!-- Registers the service worker and pulls updates in. Plain script,
          so it still runs if the app module fails to load. -->
     <script src="sw-register.js"></script>
 </head>
-<body class="bg-background font-sans text-on-surface text-sm">
+<body class="text-sm">
 
     <!-- ═══════ Desktop Sidebar ═══════ -->
-    <aside id="sidebar" class="fixed left-0 top-0 h-full w-64 bg-background z-50 hidden lg:flex flex-col">
+    <aside id="sidebar" class="app-sidebar fixed left-0 top-0 h-full w-64 z-50 hidden lg:flex flex-col">
         <div class="p-lg flex items-center gap-md mb-xl">
-            <span class="material-symbols-outlined text-on-background text-[28px]">shopping_basket</span>
-            <span class="font-display text-xl font-bold text-on-background tracking-tight">Inventory</span>
+            <span class="icon text-primary" data-icon="shopping_basket" aria-hidden="true"></span>
+            <span class="font-display text-2xl">Inventory</span>
         </div>
         <nav class="flex-1 px-md flex flex-col gap-xs" id="sidebarNav">
-            <a class="nav-link active flex items-center px-md py-sm rounded-xl transition-colors cursor-pointer" data-page="log">
-                <span class="material-symbols-outlined mr-md">add_shopping_cart</span>
-                <span class="text-xs font-semibold tracking-wider uppercase">Log</span>
+            <a class="nav-link active" data-page="log">
+                <span class="icon" data-icon="add_shopping_cart" aria-hidden="true"></span>
+                <span>Log</span>
             </a>
-            <a class="nav-link flex items-center px-md py-sm rounded-xl transition-colors cursor-pointer" data-page="dashboard">
-                <span class="material-symbols-outlined mr-md">table_rows</span>
-                <span class="text-xs font-semibold tracking-wider uppercase">Dashboard</span>
+            <a class="nav-link" data-page="dashboard">
+                <span class="icon" data-icon="table_rows" aria-hidden="true"></span>
+                <span>Dashboard</span>
             </a>
             <div class="mt-auto"></div>
             <!-- App switcher -->
-            <a href="index.html" class="login-link flex items-center px-md py-sm rounded-xl transition-colors cursor-pointer">
-                <span class="material-symbols-outlined mr-md">local_gas_station</span>
-                <span class="text-xs font-semibold tracking-wider uppercase">Fuel Tracker</span>
+            <a href="index.html" class="nav-link">
+                <span class="icon" data-icon="local_gas_station" aria-hidden="true"></span>
+                <span>Fuel Tracker</span>
             </a>
-            <a id="sidebarLoginBtn" class="login-link flex items-center px-md py-sm rounded-xl transition-colors cursor-pointer mb-2">
-                <span class="material-symbols-outlined mr-md" id="sidebarLoginIcon">login</span>
-                <span class="text-xs font-semibold tracking-wider uppercase" id="sidebarLoginText">Login</span>
+            <a id="sidebarLoginBtn" class="nav-link">
+                <span class="icon" id="sidebarLoginIcon" data-icon="login" aria-hidden="true"></span>
+                <span id="sidebarLoginText">Login</span>
             </a>
         </nav>
-        <div class="p-md text-[10px] text-outline uppercase tracking-wider text-center">
-            v1.0 · PWA · Offline Ready
-        </div>
     </aside>
 
     <!-- ═══════ Main Content Area ═══════ -->
     <div class="lg:pl-64 min-h-screen flex flex-col">
 
         <!-- ─── Top Header ─── -->
-        <header class="fixed top-0 left-0 right-0 lg:left-64 h-16 bg-background z-40">
+        <header class="app-header fixed top-0 left-0 right-0 lg:left-64 h-16 z-40">
             <div class="h-16 w-full px-md lg:px-lg flex items-center justify-between">
                 <div class="flex items-center gap-sm lg:hidden min-w-0">
-                    <span class="material-symbols-outlined text-on-background text-[22px] shrink-0">shopping_basket</span>
-                    <span class="font-display text-lg font-bold text-on-background truncate">Inventory</span>
+                    <span class="icon text-primary" data-icon="shopping_basket" aria-hidden="true"></span>
+                    <span class="font-display text-xl truncate">Inventory</span>
                 </div>
                 <div class="flex-1"></div>
                 <div class="flex items-center gap-md shrink-0">
-                    <span id="headerPageTitle" class="font-display text-sm font-semibold text-on-background/70 uppercase tracking-widest hidden sm:inline">Log</span>
                     <!-- App switcher -->
-                    <a href="index.html" class="login-link flex items-center gap-xs px-sm py-xs rounded-full border border-on-background/20 transition-colors shrink-0" aria-label="Switch to Fuel Tracker">
-                        <span class="material-symbols-outlined text-[18px]">local_gas_station</span>
-                        <span class="text-[10px] font-bold uppercase tracking-wider hidden sm:inline">Fuel</span>
-                        <span class="material-symbols-outlined text-[16px]">swap_horiz</span>
+                    <a href="index.html" class="header-btn" aria-label="Switch to Fuel Tracker">
+                        <span class="icon text-[18px]" data-icon="local_gas_station" aria-hidden="true"></span>
+                        <span class="hidden sm:inline">Fuel</span>
+                        <span class="icon text-[16px]" data-icon="swap_horiz" aria-hidden="true"></span>
                     </a>
                     <!-- Account. Lives up here, not in the bottom nav, where a
                          thumb reaching for Data kept logging the user out. -->
-                    <a id="mobileLoginBtn" class="login-link lg:hidden flex items-center px-sm py-xs rounded-full border border-on-background/20 transition-colors shrink-0 cursor-pointer" aria-label="Account">
-                        <span class="material-symbols-outlined text-[18px]" id="mobileLoginIcon">login</span>
-                        <span class="text-[10px] font-bold uppercase tracking-wider ml-xs hidden sm:inline" id="mobileLoginText">Login</span>
+                    <a id="mobileLoginBtn" class="header-btn lg:hidden" aria-label="Account">
+                        <span class="icon text-[18px]" id="mobileLoginIcon" data-icon="login" aria-hidden="true"></span>
+                        <span class="hidden sm:inline" id="mobileLoginText">Login</span>
                     </a>
                 </div>
             </div>
         </header>
 
-        <!-- ═══════ NOTEBOOK SHELL ═══════ -->
-        <div class="notebook-shell flex-1 w-full max-w-screen-xl mx-auto">
-
-            <!-- Binder holes (decorative) -->
-            <div class="binder-holes" aria-hidden="true">
-                <span class="binder-hole"></span><span class="binder-hole"></span><span class="binder-hole"></span>
-                <span class="binder-hole"></span><span class="binder-hole"></span><span class="binder-hole"></span>
-            </div>
-
-            <!-- Section tabs -->
-            <nav class="tab-rail" aria-label="Sections">
-                <a class="tab nav-link active" data-page="log" style="--tab-color: #a8d8ea">Log</a>
-                <a class="tab nav-link" data-page="dashboard" style="--tab-color: #ffe6a7">Data</a>
-            </nav>
-
         <!-- ═══════ PAGES ═══════ -->
-        <main class="page flex-1 pt-16 pb-24 lg:pb-lg w-full px-md lg:px-lg">
+        <main class="page flex-1 w-full is-loading">
 
             <!-- ═══════ PAGE: LOG ═══════ -->
             <section id="page-log" class="page-section flex flex-col w-full gap-xl">
 
-                <header class="pt-lg pb-md flex flex-col md:flex-row md:items-end justify-between gap-lg">
+                <header class="pb-sm flex flex-col md:flex-row md:items-end justify-between gap-lg">
                     <div class="flex flex-col gap-xs">
-                        <h1 class="font-display text-3xl font-bold text-on-surface">Quick Entry</h1>
+                        <h1 class="page-title">Quick Entry</h1>
                         <p class="text-xs text-on-surface-variant">Logged the moment you save. No date to fill in.</p>
                     </div>
                     <div class="flex flex-wrap gap-lg">
                         <div class="flex flex-col">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Products</span>
-                            <span id="stat-products" class="font-display text-2xl font-bold text-on-surface">0</span>
+                            <span class="label">Products</span>
+                            <span id="stat-products" class="text-2xl font-bold text-on-surface">0</span>
                         </div>
                         <div class="flex flex-col">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Entries</span>
-                            <span id="stat-entries" class="font-display text-2xl font-bold text-on-surface">0</span>
+                            <span class="label">Entries</span>
+                            <span id="stat-entries" class="text-2xl font-bold text-on-surface">0</span>
                         </div>
                         <div class="flex flex-col">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Categories</span>
-                            <span id="stat-categories" class="font-display text-2xl font-bold text-on-surface">0</span>
+                            <span class="label">Categories</span>
+                            <span id="stat-categories" class="text-2xl font-bold text-on-surface">0</span>
                         </div>
                     </div>
                 </header>
 
                 <!-- ─── Entry form: shared store + one row per item ─── -->
-                <form id="invForm" class="bg-surface-container-lowest border border-outline-variant rounded-lg p-md lg:p-lg flex flex-col gap-md" autocomplete="off">
+                <form id="invForm" class="card flex flex-col gap-md" autocomplete="off">
                     <input type="hidden" id="invEditId">
 
                     <label class="flex flex-col gap-xs min-w-0">
-                        <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Store <span class="normal-case tracking-normal font-normal">(optional, applies to every item)</span></span>
+                        <span class="label">Store <span class=" font-normal">(optional, applies to every item)</span></span>
                         <input id="invStore" type="text" placeholder="DMart" autocomplete="off"
-                               class="w-full bg-surface-container border border-outline-variant rounded px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                               class="field">
                     </label>
 
                     <!-- Item rows -->
                     <div id="itemRows" class="flex flex-col gap-sm"></div>
 
                     <button type="button" id="addItemBtn"
-                            class="flex items-center justify-center gap-xs w-full py-sm rounded border-2 border-dashed border-outline-variant text-on-surface-variant text-[11px] font-bold uppercase tracking-widest hover:border-secondary hover:text-secondary transition-colors">
-                        <span class="material-symbols-outlined text-[18px]">add</span>
+                            class="btn btn-ghost w-full">
+                        <span class="icon text-[18px]" data-icon="add" aria-hidden="true"></span>
                         Add item
                     </button>
 
                     <div class="flex items-center justify-between gap-md pt-xs border-t border-dashed border-outline-variant">
                         <span id="invItemCount" class="text-xs font-bold text-on-surface-variant"></span>
                         <div class="flex gap-sm">
-                            <button type="button" id="invCancelEdit" class="hidden px-lg py-sm rounded-full bg-surface-container text-on-surface-variant text-xs font-bold uppercase tracking-wide">Cancel</button>
-                            <button type="submit" id="invSubmitBtn" class="px-xl py-sm rounded-full bg-primary text-on-primary text-xs font-bold uppercase tracking-wide shadow-md hover:shadow-lg transition-all">
+                            <button type="button" id="invCancelEdit" class="hidden btn btn-quiet">Cancel</button>
+                            <button type="submit" id="invSubmitBtn" class="btn btn-primary">
                                 <span id="invSubmitText">Save</span>
                             </button>
                         </div>
@@ -236,43 +144,43 @@
 
                 <!-- One item row. Category and unit are free text with suggestions. -->
                 <template id="itemRowTemplate">
-                    <div class="item-row bg-surface-container-low border border-outline-variant rounded p-md flex flex-col gap-sm">
+                    <div class="item-row panel flex flex-col gap-sm">
                         <div class="flex items-center justify-between">
-                            <span class="row-label text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Item</span>
-                            <button type="button" class="row-remove p-xs -m-xs text-on-surface-variant hover:text-error transition-colors" aria-label="Remove item">
-                                <span class="material-symbols-outlined text-[18px]">close</span>
+                            <span class="row-label label">Item</span>
+                            <button type="button" class="row-remove icon-btn icon-btn-danger -m-xs" aria-label="Remove item">
+                                <span class="icon text-[18px]" data-icon="close" aria-hidden="true"></span>
                             </button>
                         </div>
 
                         <label class="flex flex-col gap-xs min-w-0">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Product</span>
-                            <input type="text" autocomplete="off" class="row-product w-full bg-surface-container border border-outline-variant rounded px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                            <span class="label">Product</span>
+                            <input type="text" autocomplete="off" class="row-product field">
                         </label>
 
                         <!-- Smart lookup: filled in when the typed product already exists -->
-                        <div class="row-lookup hidden bg-surface-container-high rounded p-md flex flex-col gap-sm"></div>
+                        <div class="row-lookup hidden panel panel-ask flex flex-col gap-sm"></div>
 
                         <div class="grid grid-cols-2 gap-xs sm:gap-sm">
                             <label class="flex flex-col gap-xs min-w-0">
-                                <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Category</span>
-                                <input type="text" autocomplete="off" placeholder="Produce" class="row-category w-full bg-surface-container border border-outline-variant rounded px-sm sm:px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                                <span class="label">Category</span>
+                                <input type="text" autocomplete="off" placeholder="Produce" class="row-category field">
                             </label>
                             <label class="flex flex-col gap-xs min-w-0">
-                                <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Unit</span>
-                                <input type="text" autocomplete="off" placeholder="100g" class="row-unit w-full bg-surface-container border border-outline-variant rounded px-sm sm:px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                                <span class="label">Unit</span>
+                                <input type="text" autocomplete="off" placeholder="100g" class="row-unit field">
                             </label>
                         </div>
 
                         <label class="flex flex-col gap-xs min-w-0">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Price ₹</span>
+                            <span class="label">Price ₹</span>
                             <input type="number" inputmode="decimal" step="any" min="0" placeholder="250"
-                                   class="row-price w-full bg-surface-container border border-outline-variant rounded px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                                   class="row-price field">
                         </label>
 
                         <label class="flex flex-col gap-xs min-w-0">
-                            <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest">Notes <span class="normal-case tracking-normal font-normal">(optional)</span></span>
+                            <span class="label">Notes <span class=" font-normal">(optional)</span></span>
                             <input type="text" autocomplete="off" placeholder="Offer pack, tasted stale, bought for Diwali…"
-                                   class="row-notes w-full bg-surface-container border border-outline-variant rounded px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                                   class="row-notes field">
                         </label>
                     </div>
                 </template>
@@ -281,20 +189,20 @@
             <!-- ═══════ PAGE: DASHBOARD ═══════ -->
             <section id="page-dashboard" class="page-section hidden flex flex-col w-full gap-lg">
 
-                <header class="pt-lg pb-xs flex flex-col gap-xs">
-                    <h1 class="font-display text-3xl font-bold text-on-surface">Dashboard</h1>
+                <header class="pb-xs flex flex-col gap-xs">
+                    <h1 class="page-title">Dashboard</h1>
                     <p class="text-xs text-on-surface-variant">Every purchase, with what it cost you last time.</p>
                 </header>
 
                 <!-- Search + filters -->
                 <div class="sticky top-16 z-10 bg-surface/90 backdrop-blur-sm py-sm flex flex-col gap-sm">
                     <input id="invSearch" type="search" placeholder="Search any product, category, or store"
-                           class="w-full bg-surface-container border border-outline-variant rounded px-md py-sm text-base text-on-surface focus:outline-none focus:border-secondary">
+                           class="field">
                     <div id="invFilters" class="flex gap-xs overflow-x-auto pb-xs"></div>
                     <!-- Sorting on mobile, where table headers do not exist -->
                     <label class="md:hidden flex items-center gap-sm">
-                        <span class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest shrink-0">Sort</span>
-                        <select id="invSortMobile" class="flex-1 bg-surface-container border border-outline-variant rounded px-sm py-xs text-sm text-on-surface focus:outline-none focus:border-secondary">
+                        <span class="label shrink-0">Sort</span>
+                        <select id="invSortMobile" class="field field-small flex-1">
                             <option value="purchased:desc">Newest first</option>
                             <option value="purchased:asc">Oldest first</option>
                             <option value="price:desc">Price high to low</option>
@@ -310,11 +218,11 @@
                     <table class="w-full border-collapse text-sm">
                         <thead>
                             <tr class="border-b-2 border-outline-variant">
-                                <th class="text-left py-sm pr-md"><button type="button" data-sort="product" class="sort-btn text-[10px] font-bold text-on-surface-variant uppercase tracking-widest hover:text-on-surface transition-colors">Product</button></th>
-                                <th class="text-left py-sm px-md"><button type="button" data-sort="category" class="sort-btn text-[10px] font-bold text-on-surface-variant uppercase tracking-widest hover:text-on-surface transition-colors">Category</button></th>
-                                <th class="text-left py-sm px-md"><button type="button" data-sort="unit" class="sort-btn text-[10px] font-bold text-on-surface-variant uppercase tracking-widest hover:text-on-surface transition-colors">Unit</button></th>
-                                <th class="text-right py-sm px-md"><button type="button" data-sort="price" class="sort-btn text-[10px] font-bold text-on-surface-variant uppercase tracking-widest hover:text-on-surface transition-colors">Price</button></th>
-                                <th class="text-left py-sm px-md"><button type="button" data-sort="purchased" class="sort-btn text-[10px] font-bold text-on-surface-variant uppercase tracking-widest hover:text-on-surface transition-colors">Purchased</button></th>
+                                <th class="text-left py-sm pr-md"><button type="button" data-sort="product" class="sort-btn label hover:text-on-surface transition-colors">Product</button></th>
+                                <th class="text-left py-sm px-md"><button type="button" data-sort="category" class="sort-btn label hover:text-on-surface transition-colors">Category</button></th>
+                                <th class="text-left py-sm px-md"><button type="button" data-sort="unit" class="sort-btn label hover:text-on-surface transition-colors">Unit</button></th>
+                                <th class="text-right py-sm px-md"><button type="button" data-sort="price" class="sort-btn label hover:text-on-surface transition-colors">Price</button></th>
+                                <th class="text-left py-sm px-md"><button type="button" data-sort="purchased" class="sort-btn label hover:text-on-surface transition-colors">Purchased</button></th>
                                 <th class="py-sm pl-md w-20"><span class="sr-only">Actions</span></th>
                             </tr>
                         </thead>
@@ -328,39 +236,38 @@
                 <p id="dashEmpty" class="text-xs text-on-surface-variant py-lg text-center">
                     Nothing logged yet. Add an item on the Log tab.
                 </p>
-                <p id="dashCount" class="text-[10px] font-bold text-on-surface-variant uppercase tracking-widest text-right"></p>
+                <p id="dashCount" class="label text-right"></p>
             </section>
 
         </main>
-        </div><!-- /notebook-shell -->
 
         <!-- ─── Mobile Bottom Nav ─── -->
-        <nav class="lg:hidden fixed bottom-0 left-0 right-0 h-16 bg-background flex items-center justify-around px-md z-50" id="bottomNav">
-            <a class="bottom-nav-link active flex flex-col items-center gap-xs transition-colors cursor-pointer" data-page="log">
-                <span class="material-symbols-outlined">add_shopping_cart</span>
-                <span class="text-[10px] font-semibold">Log</span>
+        <nav class="app-bar lg:hidden fixed bottom-0 left-0 right-0 h-16 flex items-center px-xs z-50" id="bottomNav" aria-label="Main">
+            <a class="bottom-nav-link active" data-page="log">
+                <span class="nav-mark"><span class="icon" data-icon="add_shopping_cart" aria-hidden="true"></span></span>
+                <span>Log</span>
             </a>
-            <a class="bottom-nav-link flex flex-col items-center gap-xs transition-colors cursor-pointer" data-page="dashboard">
-                <span class="material-symbols-outlined">table_rows</span>
-                <span class="text-[10px] font-semibold">Data</span>
+            <a class="bottom-nav-link" data-page="dashboard">
+                <span class="nav-mark"><span class="icon" data-icon="table_rows" aria-hidden="true"></span></span>
+                <span>Data</span>
             </a>
-            <a href="index.html" class="login-link flex flex-col items-center gap-xs transition-colors cursor-pointer">
-                <span class="material-symbols-outlined">local_gas_station</span>
-                <span class="text-[10px] font-semibold">Fuel</span>
+            <a href="index.html" class="bottom-nav-link">
+                <span class="nav-mark"><span class="icon" data-icon="local_gas_station" aria-hidden="true"></span></span>
+                <span>Fuel</span>
             </a>
         </nav>
     </div>
 
     <!-- ═══════ Toast ═══════ -->
-    <div id="toast" role="status" aria-live="polite" class="fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 translate-y-24 opacity-0 bg-inverse-surface text-inverse-on-surface px-lg py-md rounded-xl shadow-lg z-[999] text-sm font-medium transition-all duration-300 pointer-events-none max-w-[90vw] text-center"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
 
     <!-- ═══════ Confirm Dialog ═══════ -->
-    <div id="confirmOverlay" class="hidden fixed inset-0 bg-black/50 z-[500] flex items-center justify-center backdrop-blur-sm animate-fade-in">
-        <div class="bg-surface-container-lowest rounded-2xl p-lg shadow-xl max-w-sm w-[90%] animate-scale-in">
-            <p id="confirmMessage" class="text-base font-medium text-on-surface mb-lg text-center">Are you sure?</p>
-            <div class="flex gap-sm justify-center">
-                <button id="confirmNo" class="px-xl py-sm rounded-full bg-surface-container text-on-surface-variant text-xs font-semibold uppercase tracking-wide hover:bg-surface-container-high transition-colors">Cancel</button>
-                <button id="confirmYes" class="px-xl py-sm rounded-full bg-error text-on-error text-xs font-semibold uppercase tracking-wide shadow-md hover:shadow-lg transition-all">Confirm</button>
+    <div id="confirmOverlay" class="hidden overlay overlay-top" role="alertdialog" aria-modal="true" aria-labelledby="confirmMessage">
+        <div class="dialog">
+            <p id="confirmMessage" class="text-base mb-lg">Are you sure?</p>
+            <div class="dialog-actions">
+                <button type="button" id="confirmNo" class="btn btn-quiet">Cancel</button>
+                <button type="button" id="confirmYes" class="btn btn-danger">Confirm</button>
             </div>
         </div>
     </div>

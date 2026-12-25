@@ -1,22 +1,35 @@
-/* Bodoni Moda + DM Sans, vendored (latin subset).
-   Both are variable fonts, so Google serves one identical file per family
-   for every weight — hence one @font-face each with a weight range, not the
-   six near-duplicate blocks the css2 endpoint hands out. */
+/* DoodlePad fonts, kept here so they work offline (SIL Open Font License):
+   Patrick Hand for headings, Nunito for everything else, Fira Code for ids.
+   Nunito is one variable file for all weights. Its rupee sign comes from a
+   file of its own, because the latin set does not include it. */
 
 @font-face {
-    font-family: 'Bodoni Moda';
-    font-style: normal;
-    font-weight: 400 700;
+    font-family: 'Patrick Hand';
+    font-weight: 400;
     font-display: swap;
-    src: url('bodoni-moda.woff2') format('woff2');
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    src: url('patrick-hand.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
 @font-face {
-    font-family: 'DM Sans';
-    font-style: normal;
-    font-weight: 400 700;
+    font-family: 'Nunito';
+    font-weight: 400 800;
     font-display: swap;
-    src: url('dm-sans.woff2') format('woff2');
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    src: url('nunito.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+    font-family: 'Nunito';
+    font-weight: 400 800;
+    font-display: swap;
+    src: url('nunito-rupee.woff2') format('woff2');
+    unicode-range: U+20B9;
+}
+
+@font-face {
+    font-family: 'Fira Code';
+    font-weight: 400;
+    font-display: swap;
+    src: url('fira-code.woff2') format('woff2');
 }
