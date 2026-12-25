@@ -460,11 +460,11 @@
                             </div>
                             <h2 class="text-xl font-semibold text-on-surface">Export Data</h2>
                         </div>
-                        <p class="text-sm text-on-surface-variant">Download your fuel history as a backup file. Use JSON for importing back later, or CSV for spreadsheets.</p>
+                        <p class="text-sm text-on-surface-variant">A backup has your fuel entries, vehicles, fuel cities and items, and can be restored here. CSV has fuel entries only, for spreadsheets.</p>
                         <div class="flex flex-col sm:flex-row gap-sm">
                             <button id="exportJsonBtn" class="flex-1 flex items-center justify-center gap-sm px-lg py-md rounded-xl bg-primary text-on-primary text-xs font-semibold uppercase tracking-wide shadow-md hover:shadow-lg hover:-translate-y-[1px] transition-all">
                                 <span class="material-symbols-outlined text-[18px]">data_object</span>
-                                Export JSON
+                                Full Backup
                             </button>
                             <button id="exportCsvBtn" class="flex-1 flex items-center justify-center gap-sm px-lg py-md rounded-xl bg-surface-container text-on-surface-variant text-xs font-semibold uppercase tracking-wide hover:bg-surface-container-high transition-colors">
                                 <span class="material-symbols-outlined text-[18px]">table_chart</span>
@@ -481,10 +481,10 @@
                             </div>
                             <h2 class="text-xl font-semibold text-on-surface">Import Data</h2>
                         </div>
-                        <p class="text-sm text-on-surface-variant">Restore your fuel history from a previously exported JSON file. New entries will be merged with existing data.</p>
+                        <p class="text-sm text-on-surface-variant">Restore a backup or an older JSON export. It adds what is missing and never deletes what you have.</p>
                         <label class="flex items-center justify-center gap-sm px-lg py-md rounded-xl bg-secondary text-on-secondary text-xs font-semibold uppercase tracking-wide shadow-md hover:shadow-lg hover:-translate-y-[1px] transition-all cursor-pointer" for="importFile">
                             <span class="material-symbols-outlined text-[18px]">upload_file</span>
-                            Import JSON File
+                            Restore Backup
                             <input type="file" id="importFile" accept=".json" hidden>
                         </label>
                     </div>
@@ -556,7 +556,7 @@
                                 <span class="text-lg font-bold text-on-surface" id="data-storage-type">IndexedDB</span>
                             </div>
                         </div>
-                        <p class="text-xs text-on-surface-variant">All data is stored locally on your device. Nothing is sent to any server.</p>
+                        <p class="text-xs text-on-surface-variant" id="data-privacy-note"></p>
                     </div>
 
                     <div class="bg-error-container/30 rounded-2xl p-lg shadow-sm flex flex-col gap-md border border-error/10">
@@ -564,10 +564,10 @@
                             <span class="material-symbols-outlined text-[20px]">warning</span>
                             Danger Zone
                         </h3>
-                        <p class="text-sm text-on-surface-variant">Permanently delete all your fuel history data. This action cannot be undone.</p>
+                        <p class="text-sm text-on-surface-variant">Delete all fuel entries. If you are signed in, they are also deleted from your account and your other devices. Vehicles and items stay. Make a backup first: this cannot be undone.</p>
                         <button id="clearBtn" class="flex items-center justify-center gap-sm px-lg py-md rounded-xl bg-error text-on-error text-xs font-semibold uppercase tracking-wide shadow-md hover:shadow-lg hover:-translate-y-[1px] transition-all w-fit">
                             <span class="material-symbols-outlined text-[18px]">delete_forever</span>
-                            Clear All Data
+                            Delete Fuel Entries
                         </button>
                     </div>
                 </div>

@@ -19,15 +19,16 @@ function fakeStorage(seed = {}) {
 }
 
 /** A device: its own storage plus a sync session pointed at a shared cloud. */
-async function device(cloud, uid, seed = {}, { storage = fakeStorage(seed), owner = uid, ask } = {}) {
+async function device(cloud, uid, seed = {}, { storage = fakeStorage(seed), owner = uid, ask, markers = false } = {}) {
     const { createStore, createSync } = await load();
     const store = createStore({ storage, key: KEY, extraKeys: ['vehicles'] });
     store.resolveOwner(owner);
     const log = [];
     const sync = createSync({
         store,
-        write: (row) => cloud.write(uid, row),
-        remove: (id) => cloud.remove(uid, id),
+        markers,
+        write: (row, opts) => cloud.write(uid, row, opts),
+        remove: (id, deletedAt) => cloud.remove(uid, id, markers ? deletedAt : undefined),
         onEvent: (e) => log.push(e),
         askToAdopt: ask,
     });
@@ -37,6 +38,7 @@ async function device(cloud, uid, seed = {}, { storage = fakeStorage(seed), owne
         ids: () => store.rows().map(r => r.id).sort(),
         row: (id) => store.rows().find(r => r.id === id),
         pull: async (confirmed = true) => { sync.snapshot(cloud.docs(uid), { confirmed }); await settle(); },
+        pullMarkers: async (confirmed = true) => { sync.markers(cloud.markers(uid), { confirmed }); await settle(); },
     };
 }
 
@@ -53,17 +55,21 @@ function fakeCloud() {
         put: (uid, row) => of(uid).set(row.id, row),
         drop: (uid, id) => of(uid).delete(id),
         ids: (uid) => [...of(uid).keys()].sort(),
+        marks: {},
+        markers(uid) { return Object.entries(this.marks[uid] || {}).map(([id, deletedAt]) => ({ id, deletedAt })); },
         get: (uid, id) => of(uid).get(id),
-        async write(uid, row) {
+        async write(uid, row, { revive } = {}) {
             this.writes.push(row.id);
             for (const [k, v] of Object.entries(row)) if (v === undefined) throw new Error(`Unsupported field value: undefined (${k})`);
             if (this.hang) return new Promise(() => {});
             if (this.reject) throw Object.assign(new Error(this.reject), { code: this.reject });
             of(uid).set(row.id, { ...row });
+            if (revive) delete this.marks[uid]?.[row.id];
         },
-        async remove(uid, id) {
+        async remove(uid, id, deletedAt) {
             if (this.reject) throw Object.assign(new Error(this.reject), { code: this.reject });
             of(uid).delete(id);
+            if (deletedAt) (this.marks[uid] ??= {})[id] = deletedAt;
         },
     };
 }
@@ -405,4 +411,101 @@ test('an account switch cut off at any point never pairs rows with the wrong acc
         assert.deepStrictEqual(after.rows().map(r => r.id), expected[after.owner()], `other account, cut after ${cutAt}`);
         if (finished) return;
     }
+});
+
+// ─── Deletion markers ───
+
+const marked = { markers: true };
+const both = async (d) => { await d.pull(); await d.pullMarkers(); };
+
+test('an old app bringing back a deleted row is undone, and the row is kept for recovery', async () => {
+    const cloud = fakeCloud();
+    cloud.put('A', row('x', 1)); cloud.put('A', row('y', 1));
+    const d = await device(cloud, 'A', {}, marked);
+    await both(d);
+    d.sync.commit({ del: ['x'] });
+    await settle();
+    assert.deepStrictEqual(cloud.ids('A'), ['y']);
+    assert.ok(cloud.marks.A.x > 0);
+
+    cloud.put('A', row('x', 1));           // a device on the old version writes it back
+    await both(d);
+    assert.deepStrictEqual(d.ids(), ['y']);
+    assert.deepStrictEqual(cloud.ids('A'), ['y']);
+    assert.ok(d.store.recovered().filter(r => r.row.id === 'x').length === 1);
+});
+
+test('a deletion reaches a device that never saw the row in the cloud', async () => {
+    const cloud = fakeCloud();
+    cloud.marks.A = { stale: 5 };
+    const d = await device(cloud, 'A', { [KEY]: [row('stale', 1), row('mine', 1)] }, marked);
+    await both(d);
+    assert.deepStrictEqual(d.ids(), ['mine']);
+    assert.deepStrictEqual(cloud.ids('A'), ['mine']);
+    assert.ok(!cloud.writes.includes('stale'));
+});
+
+test('a deletion beats an edit made elsewhere, which stays recoverable', async () => {
+    const cloud = fakeCloud();
+    cloud.marks.A = { x: 5 };
+    cloud.put('A', row('x', 99, { spent: 777 }));
+    const d = await device(cloud, 'A', {}, marked);
+    await d.pullMarkers();
+    await d.pull();
+    assert.deepStrictEqual(d.ids(), []);
+    assert.deepStrictEqual(cloud.ids('A'), []);
+    assert.strictEqual(d.store.recovered().find(r => r.row.id === 'x').row.spent, 777);
+});
+
+test('nothing is uploaded until the deletions are known', async () => {
+    const cloud = fakeCloud();
+    const d = await device(cloud, 'A', {}, marked);
+    d.sync.commit({ set: [row('a', 1)] });
+    await d.pull();
+    assert.deepStrictEqual(cloud.writes, []);
+    await d.pullMarkers(false);
+    assert.deepStrictEqual(cloud.writes, []);
+    await d.pullMarkers();
+    assert.deepStrictEqual(cloud.ids('A'), ['a']);
+});
+
+test('when markers cannot be read, syncing carries on without them', async () => {
+    const cloud = fakeCloud();
+    const d = await device(cloud, 'A', {}, marked);
+    d.sync.commit({ set: [row('a', 1)] });
+    await d.pull();
+    d.sync.markersUnavailable();
+    await settle();
+    assert.deepStrictEqual(cloud.ids('A'), ['a']);
+});
+
+test('a restored row stays, on every device, in whatever order the news arrives', async () => {
+    const cloud = fakeCloud();
+    cloud.marks.A = { x: 5 };
+    const one = await device(cloud, 'A', {}, marked);
+    const two = await device(cloud, 'A', {}, marked);
+    await both(one); await both(two);
+    one.sync.commit({ set: [row('x', 1)], revive: true });
+    await settle();
+    assert.deepStrictEqual(cloud.ids('A'), ['x']);
+    assert.deepStrictEqual(cloud.markers('A'), []);
+    await two.pull();                       // the row arrives before the marker's removal
+    assert.deepStrictEqual(cloud.ids('A'), ['x']);
+    await two.pullMarkers(); await both(one);
+    assert.deepStrictEqual([one.ids(), two.ids(), cloud.ids('A')], [['x'], ['x'], ['x']]);
+
+    two.sync.commit({ del: ['x'] });        // and it can be deleted again
+    await settle(); await both(one);
+    assert.deepStrictEqual([one.ids(), cloud.ids('A')], [[], []]);
+});
+
+test('a restored row edited before it uploads is still a restored row', async () => {
+    const cloud = fakeCloud();
+    cloud.marks.A = { x: 5 };
+    const d = await device(cloud, 'A', {}, marked);
+    d.sync.commit({ set: [row('x', 1)], revive: true });
+    d.sync.commit({ set: [row('x', 2, { spent: 5 })] });
+    await both(d);
+    assert.deepStrictEqual(d.ids(), ['x']);
+    assert.strictEqual(cloud.get('A', 'x').spent, 5);
 });

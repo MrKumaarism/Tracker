@@ -4,3 +4,6 @@
 vendor/** -text
 *.woff2 binary
 *.png binary
+
+# Shell scripts must keep LF or Git cannot run them on Windows.
+.githooks/* text eol=lf

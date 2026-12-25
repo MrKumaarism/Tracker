@@ -1,0 +1,14 @@
+#!/bin/sh
+# Pushing to main deploys the app, so the exact commit being pushed has to pass
+# every test first, including the check that service-worker.js is up to date.
+# Turn on once per computer: git config core.hooksPath .githooks
+while read -r _ sha remote_ref _; do
+    [ "$remote_ref" = "refs/heads/main" ] || continue
+    case "$sha" in *[!0]*) ;; *) continue ;; esac
+    dir=$(mktemp -d) || exit 1
+    git archive "$sha" | tar -x -C "$dir" && (cd "$dir" && node --test test-*.js) > "$dir.log" 2>&1
+    result=$?
+    [ $result -eq 0 ] || { tail -n 60 "$dir.log"; echo "Push stopped: tests fail for $sha. If the file list is out of date, run: node scripts/update-shell.js"; }
+    rm -rf "$dir" "$dir.log"
+    [ $result -eq 0 ] || exit 1
+done

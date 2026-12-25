@@ -13,6 +13,9 @@
         and the server itself (not the offline cache) says it is gone.
      5. Rows belong to one account. Another account signing in on this device
         never sees or uploads them.
+     6. A deletion leaves a marker (id + time) in the cloud. A row an old app
+        puts back afterwards is removed again, unless it was restored later:
+        restoring stamps the row with `restoredAt` and lifts the marker.
 
    The row list keeps its original key and format, so the previous version of
    the app can still read it after a rollback. Bookkeeping sits beside it.
@@ -26,6 +29,10 @@ const RECOVERED_MAX = 200;
 export function nextStamp(previous) {
     return Math.max(Date.now(), (previous?.updatedAt || 0) + 1);
 }
+
+/** Was this row deleted after it was last restored? */
+const isDeleted = (row, marks) => marks.has(row.id) && marks.get(row.id) >= (row.restoredAt || 0);
+const NO_MARKS = new Map();
 
 export function createStore({ storage, key, extraKeys = [], derive = (rows) => rows }) {
     const metaKey = `${key}__sync`;
@@ -65,7 +72,10 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
 
     function keepForRecovery(list, owner) {
         if (!list.length) return;
-        const kept = [...recovered(), ...list.map(e => ({ ...e, owner, at: Date.now() }))];
+        // An old app can put the same row back repeatedly; one copy is enough.
+        const have = recovered();
+        const isNew = ({ row }) => !have.some(h => h.owner === owner && h.row?.id === row.id && h.row.updatedAt === row.updatedAt);
+        const kept = [...have, ...list.filter(isNew).map(e => ({ ...e, owner, at: Date.now() }))];
         put(`${key}@recovered`, kept.slice(-RECOVERED_MAX));
     }
 
@@ -74,16 +84,26 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
     }
 
     // ─── Changes made on this device ───
-    function commit({ set = [], del = [] }) {
+    /** `revive`: the person is restoring these rows, so earlier deletions no longer count. */
+    function commit({ set = [], del = [], revive = false }, marks = NO_MARKS) {
         const m = meta();
         const pending = { ...m.pending };
         let seq = m.seq;
-        for (const row of set) pending[row.id] = { op: 'set', n: ++seq };
-        for (const id of del) pending[id] = { op: 'del', n: ++seq };
-
         // Re-read rather than trusting the caller's list: another tab may have saved.
+        const current = rows();
+        const byId = new Map(current.map(r => [r.id, r]));
+        const after = (...times) => Math.max(Date.now(), ...times.map(t => (t || 0) + 1));
+
+        const saved = set.map((row) => {
+            const before = m.pending[row.id];
+            const restoredAt = revive ? after(marks.get(row.id), before?.at) : (row.restoredAt ?? byId.get(row.id)?.restoredAt);
+            pending[row.id] = { op: 'set', n: ++seq, ...((revive || before?.revive) && { revive: true }) };
+            return restoredAt ? { ...row, restoredAt } : row;
+        });
+        for (const id of del) pending[id] = { op: 'del', n: ++seq, at: after(byId.get(id)?.restoredAt) };
+
         const touched = new Set([...set.map(r => r.id), ...del]);
-        const next = derive([...rows().filter(r => !touched.has(r.id)), ...set]);
+        const next = derive([...current.filter(r => !touched.has(r.id)), ...saved]);
         save(next, { ...m, pending, seq });
         return next;
     }
@@ -105,22 +125,38 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
     }
 
     // ─── What the cloud says ───
-    function applySnapshot(docs, { confirmed, busy = () => false }) {
+    function applySnapshot(docs, { confirmed, busy = () => false, marks = NO_MARKS }) {
         const m = meta();
         const known = new Set(m.known);
         const pending = { ...m.pending };
         const remote = new Map(docs.map(d => [d.row.id, d.row]));
-        const local = new Map(rows().map(r => [r.id, r]));
         const next = [];
         const lost = [];
+        const dropped = rows().filter(r => isDeleted(r, marks));
+        const local = new Map(rows().filter(r => !isDeleted(r, marks)).map(r => [r.id, r]));
+        for (const row of dropped) {
+            lost.push({ row, reason: 'deleted-elsewhere' });
+            if (pending[row.id]?.op === 'set') delete pending[row.id];
+        }
         const adopted = [];
         let seq = m.seq;
         const queue = (id) => { pending[id] = { op: 'set', n: ++seq }; adopted.push(id); };
 
+        let removed = dropped.length;
         for (const [id, theirs] of remote) {
             const ours = local.get(id);
+            if (pending[id]?.op === 'del') {
+                // Restored on another device after this deletion: the restore stands.
+                if (!(theirs.restoredAt > pending[id].at) || busy(id)) continue;
+                delete pending[id];
+            }
+            if (!ours && isDeleted(theirs, marks)) {
+                lost.push({ row: theirs, reason: 'deleted-elsewhere' });
+                removed++;
+                if (confirmed) pending[id] = { op: 'del', n: ++seq, at: marks.get(id) };
+                continue;
+            }
             const waiting = pending[id];
-            if (waiting?.op === 'del') continue;
             if (!ours) { delete pending[id]; next.push(theirs); continue; }
 
             const comparable = ours.updatedAt && theirs.updatedAt;
@@ -137,7 +173,6 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
             } else next.push(theirs);
         }
 
-        let removed = 0;
         for (const [id, ours] of local) {
             if (remote.has(id)) continue;
             if (pending[id]?.op === 'del') continue;
@@ -163,6 +198,24 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
             known: confirmed ? docs.filter(d => !d.unsent).map(d => d.row.id) : m.known,
         });
         return { adopted: adopted.length, removed, replaced: lost.length - removed };
+    }
+
+    /** Deletions became known. `inCloud`: ids the server still had when it last answered. */
+    function applyMarks(marks, inCloud) {
+        const m = meta();
+        const all = rows();
+        const gone = all.filter(r => isDeleted(r, marks));
+        if (!gone.length) return 0;
+        const pending = { ...m.pending };
+        let seq = m.seq;
+        for (const { id } of gone) {
+            if (inCloud.has(id)) pending[id] = { op: 'del', n: ++seq, at: marks.get(id) };
+            else delete pending[id];
+        }
+        const ids = new Set(gone.map(r => r.id));
+        keepForRecovery(gone.map(row => ({ row, reason: 'deleted-elsewhere' })), m.owner);
+        save(derive(all.filter(r => !ids.has(r.id))), { ...m, pending, seq, known: m.known.filter(id => !ids.has(id)) });
+        return gone.length;
     }
 
     // ─── Whose rows are these ───
@@ -221,7 +274,7 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
     if (storage.getItem(metaKey) === null && !rows().length) setOwner(null);
 
     return {
-        rows, commit, refresh, settle, applySnapshot, recovered, resolveOwner, signedOut, setOwner,
+        rows, commit, refresh, settle, applySnapshot, applyMarks, recovered, resolveOwner, signedOut, setOwner,
         owner: () => meta().owner,
         pending: () => meta().pending,
         switchTo: (uid) => swapTo(uid, uid),
@@ -233,9 +286,11 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
 
 /**
  * Drives one store against one account.
- * write(row) / remove(id) return promises that settle on the server's answer.
+ * write(row, { revive }) / remove(id, deletedAt) return promises that settle on
+ * the server's answer. With `markers`, nothing is sent until the deletions are
+ * known; deletedAt is undefined when they cannot be used.
  */
-export function createSync({ store, write, remove, onEvent = () => {}, askToAdopt }) {
+export function createSync({ store, write, remove, onEvent = () => {}, askToAdopt, markers: usesMarkers = false }) {
     let uid = null;
     let live = false;          // the server, not the cache, answered last
     let undecided = false;
@@ -243,6 +298,9 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     let lastDocs = null;
     let listenError = null;
     let session = 0;
+    let marks = new Map();
+    let marksState = null;    // 'live' | 'unavailable' | null (not answered yet)
+    let inCloud = new Set();
     const inFlight = new Map();
     const failed = new Map();
 
@@ -262,7 +320,9 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         session++;
         uid = null;
         live = undecided = asked = false;
-        lastDocs = listenError = null;
+        lastDocs = listenError = marksState = null;
+        marks = new Map();
+        inCloud = new Set();
         inFlight.clear();
         failed.clear();
     }
@@ -275,8 +335,9 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
             return;
         }
         live = confirmed;
+        if (confirmed) inCloud = new Set(docs.map(d => d.row.id));
         try {
-            const result = store.applySnapshot(docs, { confirmed, busy: (id) => inFlight.has(id) });
+            const result = store.applySnapshot(docs, { confirmed, marks, busy: (id) => inFlight.has(id) });
             onEvent({ type: 'rows', ...result });
         } catch (err) {
             listenError = err;
@@ -284,6 +345,30 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         flush();
         changed();
     }
+
+    function markers(list, { confirmed }) {
+        if (!uid) return;
+        marks = new Map(list.map(m => [m.id, m.deletedAt]));
+        if (confirmed) marksState = 'live';
+        if (undecided) return;
+        try {
+            const removed = store.applyMarks(marks, inCloud);
+            if (removed) onEvent({ type: 'rows', adopted: 0, removed, replaced: 0 });
+        } catch (err) {
+            listenError = err;
+        }
+        flush();
+        changed();
+    }
+
+    /** The markers cannot be read: sync as before rather than not at all. */
+    function markersUnavailable() {
+        marksState = 'unavailable';
+        flush();
+        changed();
+    }
+
+    const marksReady = () => !usesMarkers || marksState !== null;
 
     function decide() {
         const remote = new Set(lastDocs.map(d => d.row.id));
@@ -305,22 +390,24 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     }
 
     function flush() {
-        if (!uid || !live || undecided) return;
+        if (!uid || !live || undecided || !marksReady()) return;
         const pending = store.pending();
         const byId = new Map(store.rows().map(r => [r.id, r]));
-        for (const [id, { op, n }] of Object.entries(pending)) {
+        for (const [id, change] of Object.entries(pending)) {
+            const { op, n } = change;
             if (inFlight.has(id) || failed.get(id)?.n === n) continue;
             if (op === 'set' && !byId.has(id)) { store.settle(id, n, 'del'); continue; }
-            send(id, op, n, byId.get(id));
+            send(id, change, byId.get(id));
         }
     }
 
-    async function send(id, op, n, row) {
+    async function send(id, { op, n, at, revive = false }, row) {
         const mine = session;
         inFlight.set(id, n);
         let error = null;
         try {
-            await (op === 'set' ? write(row) : remove(id));
+            const deletedAt = marksState === 'unavailable' ? undefined : at || Date.now();
+            await (op === 'set' ? write(row, { revive: revive && marksState !== 'unavailable' }) : remove(id, deletedAt));
         } catch (err) {
             error = err;
         }
@@ -338,7 +425,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     }
 
     function commit(change) {
-        const rows = store.commit(change);
+        const rows = store.commit(change, marks);
         flush();
         changed();
         return rows;
@@ -362,13 +449,13 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
             : undecided ? 'undecided'
             : problem ? 'failed'
             : waiting ? 'pending'
-            : live ? 'synced' : 'connecting';
+            : live && marksReady() ? 'synced' : 'connecting';
         return { state, waiting, code: problem?.code || null };
     }
 
     return {
-        start, stop, snapshot, commit, retry, status,
-        disconnected() { live = false; changed(); },
+        start, stop, snapshot, markers, markersUnavailable, commit, retry, status,
+        disconnected() { live = false; if (marksState === 'live') marksState = null; changed(); },
         listenFailed(err) { live = false; listenError = err; changed(); },
         isLive: () => live && !undecided,
     };

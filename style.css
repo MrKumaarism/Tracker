@@ -449,3 +449,11 @@ button:focus-visible, a:focus-visible {
 @media (min-width: 1024px) {
     .offline-badge { bottom: 24px; }
 }
+
+/* Longer messages wrap instead of running off a phone screen. */
+#toast {
+    width: max-content;
+    max-width: 90vw;
+    white-space: normal;
+    text-align: center;
+}

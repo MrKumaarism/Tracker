@@ -98,15 +98,16 @@ Then open [http://localhost:8000](http://localhost:8000)
 
 | Feature | Details |
 |---------|---------|
-| **Primary Storage** | IndexedDB (browser database) |
-| **Fallback** | localStorage (if IndexedDB is unavailable) |
-| **Persistence** | Data survives page refreshes and browser restarts |
-| **Privacy** | All data stays on YOUR device — nothing is sent to any server |
-| **Backup** | Export to JSON/CSV anytime from the "Data Management" section |
-| **Restore** | Import a previously exported JSON file to restore data |
-| **Clearing** | Use "Clear All" to remove all entries |
+| **On your device** | Everything is saved in the browser's local storage first, so the app works offline |
+| **Signed out** | Your data stays on this device only |
+| **Signed in with Google** | Fuel entries and items are also copied to your account in Google Firebase (Firestore). The database rules block other users from reading them |
+| **Vehicles and fuel cities** | Saved on the device. They reach your account only if the Firestore rules allow `users/{uid}/settings` |
+| **Shared devices** | Each Google account sees only its own data |
+| **Deleting** | A deleted entry is removed from your account and your other devices. Its ID and deletion time are kept so an old copy cannot bring it back |
+| **Backup** | "Full Backup" on the Data page saves fuel entries, vehicles, fuel cities and items in one JSON file |
+| **Restore** | "Restore Backup" adds what is missing. Older JSON exports still work |
 
-> ⚠️ Clearing browser data (cookies/cache) will also clear your fuel history. Use the **Export** feature regularly to keep backups!
+> ⚠️ Clearing browser data removes everything that is only on this device: all entries if you are signed out, and anything not synced yet if you are signed in. Make a backup first.
 
 ---
 
@@ -131,8 +132,9 @@ Once installed, the app works **offline** — no internet required after the fir
 - **HTML5** — semantic structure
 - **CSS3** — custom properties, grid, flexbox, glassmorphism
 - **Vanilla JavaScript** — zero dependencies
-- **IndexedDB** — client-side database
-- **Service Worker** — offline caching (stale-while-revalidate)
+- **localStorage** — your data on the device
+- **Firebase Auth + Firestore** — optional Google sign-in and sync
+- **Service Worker** — offline use; each release is installed as one complete set. After editing an app file, run `node scripts/update-shell.js`. Turn on the push check once per computer with `git config core.hooksPath .githooks`
 - **Web App Manifest** — PWA installability
 
 ---

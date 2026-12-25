@@ -14,6 +14,9 @@
         stops mixing old HTML with new assets.
    ═══════════════════════════════════════════════════════ */
 (() => {
+    // Lets the save finish and its message show before an update reloads.
+    const AFTER_SAVE_MS = 2000;
+
     // If part of an update did not download, the app never starts and the page
     // shows 0 entries. Say that nothing is lost, and try again when it can work.
     window.addEventListener('error', (event) => {
@@ -33,6 +36,22 @@
 
     let reloading = false;
 
+    // An update reloads the page, so it waits until nothing typed would be lost.
+    let typing = false;
+    let whenIdle = null;
+    const runIfIdle = () => {
+        if (typing || !whenIdle) return;
+        const run = whenIdle;
+        whenIdle = null;
+        run();
+    };
+    const onceIdle = (run) => { whenIdle = run; runIfIdle(); };
+    document.addEventListener('input', () => { typing = true; }, true);
+    document.addEventListener('submit', () => {
+        typing = false;
+        setTimeout(runIfIdle, AFTER_SAVE_MS);
+    }, true);
+
     // On a first-ever visit there is no controller yet, and clients.claim()
     // fires controllerchange straight away. Reloading then would just bounce
     // the page for no reason, so only react once a worker was already in
@@ -41,14 +60,25 @@
 
     navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (reloading || !hadController) return;
-        reloading = true;
-        window.location.reload();
+        onceIdle(() => {
+            reloading = true;
+            window.location.reload();
+        });
     });
 
     window.addEventListener('load', () => {
         navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' })
             .then((reg) => {
                 reg.update().catch(() => {});
+
+                const activate = () => {
+                    // With no controller this is the first visit: nothing to replace.
+                    if (reg.waiting && navigator.serviceWorker.controller) onceIdle(() => reg.waiting?.postMessage('skipWaiting'));
+                };
+                activate();
+                reg.addEventListener('updatefound', () => {
+                    reg.installing?.addEventListener('statechange', activate);
+                });
 
                 // iOS in particular freezes an installed PWA rather than
                 // closing it, so "on load" alone can mean once a week.

@@ -20,6 +20,14 @@ export function describeSync({ state, waiting }) {
     }[state];
 }
 
+/** Where the data is kept, for the Data page. settingsSync: do vehicles and cities reach the account? */
+export function describePrivacy({ signedIn, settingsSync }) {
+    if (!signedIn) return 'Your data is saved on this device only. Sign in with Google to keep a copy in your account.';
+    if (settingsSync) return 'Your fuel entries, items, vehicles and fuel cities are saved on this device and copied to your account, stored with Google Firebase.';
+    const synced = 'Your fuel entries and items are saved on this device and copied to your account, stored with Google Firebase.';
+    return settingsSync === false ? `${synced} Vehicles and fuel cities are saved on this device only; a backup includes them.` : synced;
+}
+
 export function initSyncBadge({ getStatus, onRetry }) {
     const badge = document.createElement('button');
     badge.type = 'button';

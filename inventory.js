@@ -1,7 +1,8 @@
 import { initializeApp } from "./vendor/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "./vendor/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from "./vendor/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
+import { cloudList } from "./cloud-list.js";
 import { initSyncBadge } from "./sync-badge.js";
 
 // ponytail: config duplicated from app.js on purpose — fuel tracker stays untouched.
@@ -70,10 +71,12 @@ const dbFirestore = initializeFirestore(app, {
         key: LS_KEY,
         derive: (rows) => rows.map(p => (p.id ? p : { ...p, id: generateId() })),
     });
+    const cloud = cloudList(dbFirestore, 'purchases', () => currentUser.uid);
     const sync = createSync({
         store,
-        write: (entry) => setDoc(doc(purchasesRef(), entry.id), entry),
-        remove: (id) => deleteDoc(doc(purchasesRef(), id)),
+        write: cloud.write,
+        remove: cloud.remove,
+        markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
             `${count} ${count === 1 ? 'purchase' : 'purchases'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
@@ -637,20 +640,10 @@ const dbFirestore = initializeFirestore(app, {
         }
     }
 
-    function purchasesRef() {
-        return collection(dbFirestore, 'users', currentUser.uid, 'purchases');
-    }
-
     function loadFirestoreData() {
         if (!currentUser) return;
         if (unsubscribeSnapshot) unsubscribeSnapshot();
-        unsubscribeSnapshot = onSnapshot(purchasesRef(), { includeMetadataChanges: true }, (snapshot) => {
-            const docs = snapshot.docs.map(d => ({ row: { ...d.data(), id: d.id }, unsent: d.metadata.hasPendingWrites }));
-            sync.snapshot(docs, { confirmed: !snapshot.metadata.fromCache });
-        }, (err) => {
-            console.error('Firestore listen failed:', err);
-            sync.listenFailed(err);
-        });
+        unsubscribeSnapshot = cloud.listen(sync);
     }
 
     /** Ask the server again: after a reconnect, a failure, or a tap on the badge. */

@@ -1,8 +1,10 @@
 import { initializeApp } from "./vendor/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "./vendor/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot } from "./vendor/firebase-firestore.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, onSnapshot } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
-import { initSyncBadge, describeSync } from "./sync-badge.js";
+import { cloudList } from "./cloud-list.js";
+import { buildBackup, readBackup, newerRows, addVehicles } from "./backup.js";
+import { initSyncBadge, describeSync, describePrivacy } from "./sync-badge.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDDI6XzGK9BMwpD6U9e1SMk8QiH9INyo6w",
@@ -49,6 +51,8 @@ function isSupportFuel(vehicleType, fuelType) {
     const LS_KEY = 'fuel_tracker_entries';
     const LS_VEHICLES_KEY = 'fuel_tracker_vehicles';
     const LS_FUEL_CITIES_KEY = 'fuel_tracker_fuel_cities';
+    const LS_INVENTORY_KEY = 'inventory_purchases';
+    const CLOUD_READ_TIMEOUT_MS = 6000;
 
     const DEFAULT_FUEL_CITIES = {
         Petrol: 'noida',
@@ -102,10 +106,12 @@ function isSupportFuel(vehicleType, fuelType) {
         extraKeys: [LS_VEHICLES_KEY, LS_FUEL_CITIES_KEY],
         derive: (rows) => { entries = rows; migrateEntries(); return entries; },
     });
+    const cloud = cloudList(dbFirestore, 'entries', () => currentUser.uid);
     const sync = createSync({
         store,
-        write: (entry) => setDoc(doc(dbFirestore, 'users', currentUser.uid, 'entries', entry.id), entry),
-        remove: (id) => deleteDoc(doc(dbFirestore, 'users', currentUser.uid, 'entries', id)),
+        write: cloud.write,
+        remove: cloud.remove,
+        markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
             `${count} fuel ${count === 1 ? 'entry' : 'entries'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
@@ -114,6 +120,8 @@ function isSupportFuel(vehicleType, fuelType) {
         ),
     });
     let paintSyncBadge = () => {};
+    let citiesSent = null;
+    let settingsSync = null;     // do vehicles and cities reach the cloud? null: not known yet
     let renderedRows = null;
     // Odometer readings worked out while linking fills. Kept beside the entries,
     // never written into them: they used to overwrite what was typed.
@@ -224,10 +232,35 @@ function isSupportFuel(vehicleType, fuelType) {
 
     function saveUserFuelCities() {
         localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(userFuelCities));
-        if (currentUser) {
-            const prefRef = doc(dbFirestore, 'users', currentUser.uid, 'settings', 'preferences');
-            setDoc(prefRef, { fuelCities: userFuelCities }, { merge: true }).catch(err => console.error('Pref sync failed:', err));
-        }
+        store.setFlag('cities', Date.now() + Math.random());
+        pushFuelCities();
+    }
+
+    function pushFuelCities() {
+        const change = store.flag('cities');
+        if (!currentUser || !change || citiesSent === change) return;
+        const uid = currentUser.uid;
+        citiesSent = change;
+        setDoc(doc(dbFirestore, 'users', uid, 'settings', 'preferences'), { fuelCities: userFuelCities }, { merge: true })
+            .then(() => {
+                if (store.owner() === uid && store.flag('cities') === change) store.setFlag('cities', undefined);
+            })
+            .catch(err => console.error('City sync failed:', err));
+    }
+
+    /** A city picked here and not uploaded yet beats the older one in the cloud. */
+    function onPreferences(docSnap) {
+        if (docSnap.metadata.fromCache || docSnap.metadata.hasPendingWrites) return;
+        settingsSync = true;
+        paintPrivacyNote();
+        const saved = docSnap.data()?.fuelCities;
+        if (!saved && localStorage.getItem(LS_FUEL_CITIES_KEY) && !store.flag('cities')) store.setFlag('cities', Date.now());
+        if (store.flag('cities')) { pushFuelCities(); return; }
+        if (!saved) return;
+        userFuelCities = { ...DEFAULT_FUEL_CITIES, ...saved };
+        localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(userFuelCities));
+        syncPreferencesUI();
+        updateLivePriceUI();
     }
 
     function getLiveRate(fuelType, cityKey) {
@@ -382,7 +415,9 @@ function isSupportFuel(vehicleType, fuelType) {
         vehiclesSent = flag.at;
         setDoc(doc(dbFirestore, 'users', uid, 'settings', 'vehicles'), { list: vehicles })
             .then(() => {
-                if (store.owner() === uid && store.flag('vehicles')?.at === flag.at) store.setFlag('vehicles', undefined);
+                if (store.owner() !== uid) return;
+                store.setFlag('vehiclesSynced', true);
+                if (store.flag('vehicles')?.at === flag.at) store.setFlag('vehicles', undefined);
             })
             .catch(err => {
                 console.error('Vehicle sync failed:', err);
@@ -395,7 +430,10 @@ function isSupportFuel(vehicleType, fuelType) {
         const cloud = docSnap.exists() && Array.isArray(docSnap.data()?.list) ? docSnap.data().list : [];
         vehiclesLive = !fromCache;
 
-        if (vehiclesLive && !cloud.length && localStorage.getItem(LS_VEHICLES_KEY) && !store.flag('vehicles')) markVehiclesUnsent();
+        // Vehicles saved here before this account ever synced them are added to
+        // the cloud's list, not replaced by it.
+        const neverSynced = !cloud.length || !store.flag('vehiclesSynced');
+        if (vehiclesLive && neverSynced && localStorage.getItem(LS_VEHICLES_KEY) && !store.flag('vehicles')) markVehiclesUnsent();
         const flag = store.flag('vehicles');
         if (flag) {
             if (fromCache || hasPendingWrites) return;
@@ -403,6 +441,7 @@ function isSupportFuel(vehicleType, fuelType) {
             vehicles = [...vehicles, ...cloud.filter(v => !have.has(v.name.toLowerCase()) && !flag.removed.includes(v.name.toLowerCase()))];
         } else if (cloud.length) {
             vehicles = cloud;
+            if (vehiclesLive) store.setFlag('vehiclesSynced', true);
         } else return;
 
         localStorage.setItem(LS_VEHICLES_KEY, JSON.stringify(vehicles));
@@ -797,6 +836,7 @@ function isSupportFuel(vehicleType, fuelType) {
         unsubscribeSnapshot = unsubscribeVehiclesSnapshot = unsubscribePreferencesSnapshot = null;
         vehiclesLive = false;
         vehiclesSent = null;
+        citiesSent = settingsSync = null;
     }
 
     function listenToSettings() {
@@ -804,14 +844,9 @@ function isSupportFuel(vehicleType, fuelType) {
 
         // Listen for preferences
         const prefRef = doc(dbFirestore, 'users', currentUser.uid, 'settings', 'preferences');
-        unsubscribePreferencesSnapshot = onSnapshot(prefRef, (docSnap) => {
-            if (docSnap.exists() && docSnap.data()?.fuelCities) {
-                userFuelCities = { ...DEFAULT_FUEL_CITIES, ...docSnap.data().fuelCities };
-                localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(userFuelCities));
-                syncPreferencesUI();
-                updateLivePriceUI();
-            }
-        }, (err) => {
+        unsubscribePreferencesSnapshot = onSnapshot(prefRef, { includeMetadataChanges: true }, onPreferences, (err) => {
+            settingsSync = false;
+            paintPrivacyNote();
             console.warn("Preferences listener offline/fallback:", err);
         });
 
@@ -831,14 +866,7 @@ function isSupportFuel(vehicleType, fuelType) {
         // is settled whose they are; handleSyncEvent('owner') carries on.
         if (sync.status().state !== 'undecided') listenToSettings();
 
-        const entriesRef = collection(dbFirestore, 'users', currentUser.uid, 'entries');
-        unsubscribeSnapshot = onSnapshot(entriesRef, { includeMetadataChanges: true }, (snapshot) => {
-            const docs = snapshot.docs.map(d => ({ row: { ...d.data(), id: d.id }, unsent: d.metadata.hasPendingWrites }));
-            sync.snapshot(docs, { confirmed: !snapshot.metadata.fromCache });
-        }, (error) => {
-            console.error("Error listening to Firestore:", error);
-            sync.listenFailed(error);
-        });
+        unsubscribeSnapshot = cloud.listen(sync);
     }
 
     /** Ask the server again: after a reconnect, a failure, or a tap on the badge. */
@@ -1095,7 +1123,7 @@ function isSupportFuel(vehicleType, fuelType) {
         emptyAddBtn.addEventListener('click', () => navigate('dashboard'));
 
         // Data actions
-        exportJsonBtn.addEventListener('click', exportJSON);
+        exportJsonBtn.addEventListener('click', exportBackup);
         exportCsvBtn.addEventListener('click', exportCSV);
         importFile.addEventListener('change', handleImport);
         clearBtn.addEventListener('click', handleClear);
@@ -2084,17 +2112,82 @@ function isSupportFuel(vehicleType, fuelType) {
     function updateDataPage() {
         if (dataEntryCount) dataEntryCount.textContent = entries.length;
         if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
+        paintPrivacyNote();
         renderManageVehiclesUI();
+    }
+
+    function paintPrivacyNote() {
+        $('#data-privacy-note').textContent = describePrivacy({ signedIn: Boolean(currentUser), settingsSync });
     }
 
     // ═══════════════════════════════════════════════════════
     //  EXPORT / IMPORT
     // ═══════════════════════════════════════════════════════
-    function exportJSON() {
-        if (entries.length === 0) { showToast('No data to export'); return; }
-        const blob = new Blob([JSON.stringify(entries, null, 2)], { type: 'application/json' });
-        downloadBlob(blob, `fuel-tracker-${todayStr()}.json`);
-        showToast('📥 Exported as JSON');
+    /**
+     * Purchases belong to the Items page. Opening its list here follows the same
+     * account rules; null means the person still has to say whose items they are.
+     */
+    function openInventory() {
+        const items = createStore({ storage: localStorage, key: LS_INVENTORY_KEY });
+        items.resolveOwner(currentUser ? currentUser.uid : null);
+        if (!currentUser) { items.signedOut(); return items; }
+        const session = createSync({ store: items });
+        session.start(currentUser.uid);
+        return session.status().state === 'undecided' ? null : items;
+    }
+
+    /** This device may never have opened Items, so ask the account as well. */
+    async function allPurchases(items) {
+        const here = items.rows();
+        if (!currentUser) return { purchases: here, complete: true };
+        try {
+            const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), CLOUD_READ_TIMEOUT_MS));
+            const saved = await Promise.race([cloudList(dbFirestore, 'purchases', () => currentUser.uid).fetch(), timeout]);
+            const pending = items.pending();
+            const extra = newerRows(here, saved).filter(r => pending[r.id]?.op !== 'del');
+            const replaced = new Set(extra.map(r => r.id));
+            return { purchases: [...here.filter(r => !replaced.has(r.id)), ...extra], complete: true };
+        } catch (err) {
+            console.error('Could not read items for the backup:', err);
+            return { purchases: here, complete: false };
+        }
+    }
+
+    function backupBlocked(items) {
+        if (sync.status().state === 'undecided') return 'First choose where the saved entries go';
+        if (!items) return 'Open Items first and choose where its entries go';
+        return null;
+    }
+
+    async function exportBackup() {
+        try {
+            const items = openInventory();
+            const blocked = backupBlocked(items);
+            if (blocked) { showToast(blocked); return; }
+
+            const uid = currentUser?.uid;
+            const { purchases, complete } = await allPurchases(items);
+            if (uid !== currentUser?.uid) { showToast('Account changed. Try the backup again'); return; }
+
+            const backup = buildBackup({
+                entries, purchases, vehicles, cities: userFuelCities,
+                recovered: { fuel: store.recovered(), inventory: items.recovered() },
+            });
+            downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `fuel-tracker-backup-${todayStr()}.json`);
+            const upToDate = !currentUser || (complete && sync.isLive());
+            showToast(upToDate ? `📥 Backup: ${countText(backup)}` : 'Backup has this device\'s copy only: account not reachable');
+        } catch (err) {
+            console.error('Backup failed:', err);
+            showToast(`Backup failed: ${err.message}`);
+        }
+    }
+
+    /** "12 fuel entries, 5 items and 1 vehicle" */
+    function countText({ entries: fills, purchases, vehicles: cars }) {
+        const parts = [[fills.length, 'fuel entry', 'fuel entries'], [purchases.length, 'item', 'items'], [cars.length, 'vehicle', 'vehicles']]
+            .filter(([n]) => n)
+            .map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
+        return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || 'fuel cities';
     }
 
     function exportCSV() {
@@ -2115,36 +2208,63 @@ function isSupportFuel(vehicleType, fuelType) {
         if (!file) return;
 
         try {
-            const text = await file.text();
-            const data = JSON.parse(text);
-            if (!Array.isArray(data)) throw new Error('Invalid format');
+            const backup = readBackup(JSON.parse(await file.text()));
+            const items = openInventory();
+            const blocked = backupBlocked(items);
+            if (blocked) { showToast(blocked); return; }
 
-            const valid = data.filter(d =>
-                d.fuelType && d.vehicleType && typeof d.km === 'number' && d.date
-            );
-            if (valid.length === 0) throw new Error('No valid entries found');
-
-            const byId = new Map(entries.map(en => [en.id, en]));
-            const incoming = new Map();
-            for (const row of valid) {
-                // An id becomes part of a cloud path, so only plain ones are kept.
-                const id = /^[\w-]+$/.test(row.id) ? row.id : generateId();
-                const createdAt = row.createdAt || Date.now();
-                const entry = { ...row, id, createdAt, updatedAt: row.updatedAt || createdAt };
-                // Never let an old backup undo a later edit.
-                const current = incoming.get(id) || byId.get(id);
-                if (!current || entry.updatedAt > (current.updatedAt || 0)) incoming.set(id, entry);
+            const plan = planRestore(backup, items);
+            const skipped = backup.rejected ? `, ${backup.rejected} damaged skipped` : '';
+            if (!plan.entries.length && !plan.purchases.length && !plan.vehicles.length && !plan.cities) {
+                showToast(`Everything in this file is already here${skipped}`);
+                return;
             }
-
-            if (incoming.size) sync.commit({ set: [...incoming.values()] });
-            render();
-            const skipped = valid.length - incoming.size;
-            showToast(`📤 Imported ${incoming.size} ${incoming.size === 1 ? 'entry' : 'entries'}${skipped ? `, ${skipped} already here` : ''}`);
+            const uid = currentUser?.uid;
+            showConfirm(`Restore ${countText(plan)} from this file? Nothing you have now will be deleted.`, () => {
+                if (uid !== currentUser?.uid) { showToast('Account changed. Choose the file again'); return; }
+                restore(plan, items, skipped);
+            }, { yes: 'Restore', destructive: false });
         } catch (err) {
-            showToast(`Import failed: ${err.message}`);
+            showToast(err instanceof SyntaxError ? 'Import failed: this file is not a backup' : `Import failed: ${err.message}`);
+        } finally {
+            importFile.value = '';
         }
+    }
 
-        importFile.value = '';
+    /** Only what is missing here, or was edited later than the copy here. */
+    function planRestore(backup, items) {
+        // Until a vehicle is saved, the list on screen is only the starting examples.
+        const current = localStorage.getItem(LS_VEHICLES_KEY) ? vehicles : [];
+        const merged = addVehicles(current, backup.vehicles);
+        return {
+            entries: newerRows(entries, backup.entries),
+            purchases: newerRows(items.rows(), backup.purchases),
+            vehicles: merged.filter(v => !current.includes(v)),
+            allVehicles: merged,
+            cities: localStorage.getItem(LS_FUEL_CITIES_KEY) ? null : backup.cities,
+        };
+    }
+
+    function restore(plan, items, skipped) {
+        try {
+            if (plan.vehicles.length) {
+                vehicles = plan.allVehicles;
+                saveVehicles();
+            }
+            if (plan.cities) {
+                userFuelCities = { ...DEFAULT_FUEL_CITIES, ...plan.cities };
+                saveUserFuelCities();
+            }
+            if (plan.purchases.length) items.commit({ set: plan.purchases, revive: true });
+            if (plan.entries.length) sync.commit({ set: plan.entries, revive: true });
+            showLocalData();
+            const next = currentUser && plan.purchases.length ? '. Open Items to sync them' : '';
+            showToast(`📤 Restored ${countText(plan)}${skipped}${next}`);
+        } catch (err) {
+            console.error('Restore stopped:', err);
+            showLocalData();
+            showToast('Restore stopped: storage is full. You can run it again');
+        }
     }
 
     function handleClear() {
