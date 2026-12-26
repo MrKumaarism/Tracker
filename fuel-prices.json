@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-25T07:00:56.919Z",
+  "updatedAt": "2026-12-26T06:42:55.667Z",
   "source": "Oil Marketing Companies (IOCL/BPCL/HPCL/IGL)",
   "cities": {
     "noida": {
@@ -12,9 +12,9 @@
     "delhi": {
       "name": "Delhi",
       "state": "Delhi",
-      "petrol": 111.21,
-      "cng": 91.5,
-      "diesel": 97.83
+      "petrol": 102.12,
+      "cng": 86.98,
+      "diesel": 95.2
     },
     "gurgaon": {
       "name": "Gurugram",
