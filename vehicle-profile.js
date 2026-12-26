@@ -37,6 +37,7 @@ export function periodHtml(p, format) {
     const fuels = p.fuels.map(f => `<li class="flex items-baseline justify-between gap-md text-sm"><span class="text-on-surface font-semibold">${esc(f.fuel)}</span>
         <span class="text-on-surface-variant text-right">₹${number(f.spent)} · ${number(f.qty)} ${fuelUnit(f.fuel)}${f.mileage ? ` · <b class="text-success whitespace-nowrap">est. ${f.mileage.toFixed(1)} km/${fuelUnit(f.fuel)}</b>` : ''}</span></li>`).join('');
     const notes = [
+        p.driven > 0 && `The odometer shows ${number(p.driven)} km since tracking began. Cost and km per unit use only the distance measured between fills.`,
         p.cost?.extraSpent > 0 && `With the additional fuel: about ₹${p.cost.combinedPerKm.toFixed(2)}/km (estimate).`,
         p.activeSpent > 0 && `₹${number(p.activeSpent)} is still in the tank and not measured yet.`,
         p.unmeasuredSpent > 0 && `₹${number(p.unmeasuredSpent)} was driven over an unknown distance and is left out of ₹/km.`,

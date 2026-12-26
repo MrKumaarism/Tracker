@@ -6,7 +6,7 @@ const { build, OUTPUT } = require('./scripts/build-css.js');
 const icons = require('./scripts/icons.js');
 
 const read = (file) => fs.readFileSync(`${__dirname}/${file}`, 'utf8').replace(/\r\n/g, '\n');
-const PAGES = ['index.html', 'inventory.html'];
+const PAGES = ['index.html', 'inventory.html', 'privacy.html', 'terms.html'];
 const SCRIPTS = ['app.js', 'inventory.js', 'sync-badge.js', 'vehicle-profile.js'];
 const all = [...PAGES, ...SCRIPTS].map(read).join('\n');
 
@@ -35,6 +35,15 @@ test('fonts and styles come from this app, not from the network', () => {
     for (const file of files) assert.ok(fs.existsSync(`${__dirname}/vendor/${file}`), file);
     for (const page of PAGES) assert.doesNotMatch(read(page), /<(?:link|script)[^>]+(?:href|src)="https?:/);
     for (const name of ['Patrick Hand', 'Nunito', 'Fira Code']) assert.ok(css.includes(`'${name}'`), name);
+});
+
+test('the homepage says what the app does and links to its privacy policy and terms', () => {
+    const footer = read('index.html').match(/<footer class="about">[\s\S]*?<\/footer>/)[0];
+    assert.match(footer, /sign in with Google/);
+    for (const page of ['privacy.html', 'terms.html']) {
+        assert.ok(footer.includes(`href="${page}"`), page);
+        assert.ok(read('service-worker.js').includes(`'./${page}'`), `${page} opens offline`);
+    }
 });
 
 test('no text is smaller than 14px', () => {

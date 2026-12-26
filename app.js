@@ -3,12 +3,12 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, onSnapshot, runTransaction } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
-import { buildBackup, readBackup, newerRows, addVehicles, restoreTarget } from "./backup.js";
+import { buildBackup, readBackup, newerRows, restoreTarget } from "./backup.js";
 import { FUELS, fuelUnit, readLog, vehicleKey, linkFills, previewFill, runningCost, buildMonthlySummary, expandOdometer, odometerPrefix } from "./fuel-cycles.js";
-import { VEHICLE_TYPES, iconFor, readSaved, vehicleList, vehicleFromFills, createVehicle, updateVehicle, fuelSetup, logFor, stampChanges, mergeVehicles, isSameSettings } from "./vehicles.js";
-import { periodFor, periodSummaries, earliestStart, startFresh, withoutPeriod, currentPeriod } from "./tracking-periods.js";
+import { VEHICLE_TYPES, iconFor, readSaved, vehicleList, vehicleFromFills, createVehicle, updateVehicle, fuelSetup, logFor, stampChanges, mergeVehicles, restoreVehicles, mergeCities, isSameSettings } from "./vehicles.js";
+import { periodFor, periodSummaries, earliestStart, startFresh, withoutPeriod, currentPeriod, baselineOf, trackingStart, withTrackingStart } from "./tracking-periods.js";
 import { trackingHtml, actionsHtml } from "./vehicle-profile.js";
-import { initSyncBadge, describeSync, describePrivacy, wasSignedIn, rememberSignIn } from "./sync-badge.js";
+import { initSyncBadge, describeSync, describePrivacy, wasSignedIn, rememberSignIn, isLoggedOut, loggedOutAccount, noteLogOut, keepStorage } from "./sync-badge.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyDDI6XzGK9BMwpD6U9e1SMk8QiH9INyo6w",
@@ -101,6 +101,8 @@ const dbFirestore = initializeFirestore(app, {
         key: LS_KEY,
         extraKeys: [LS_VEHICLES_KEY, LS_FUEL_CITIES_KEY],
         derive: deriveEntries,
+        hasExtras: () => Boolean(savedVehicles()?.length || store.flag('removedVehicles')?.length),
+        joinExtras: joinVehicles,
     });
     const cloud = cloudList(dbFirestore, 'entries', () => currentUser.uid);
     const sync = createSync({
@@ -110,13 +112,15 @@ const dbFirestore = initializeFirestore(app, {
         markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
-            `${count} fuel ${count === 1 ? 'entry' : 'entries'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
+            `This device has ${countText({ entries: { length: count }, purchases: [], vehicles, archivedVehicles: removedVehicles })} not in ${currentUser.email || 'this Google account'}. Add them to this account? Kept separate, they stay on this device, show again when you log out, and can be added later on the Data page.`,
             () => reply(true),
             { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
         ),
     });
     let paintSyncBadge = () => {};
+    const storageStatus = () => ({ ...sync.status(), isChecking: !accountKnown && wasSignedIn(), isAccountCopy: store.hasAccount(), isOffline: !navigator.onLine });
     let citiesSent = null;
+    let citiesInCloud = null;    // edit time of the account's copy; null: not read yet
     let settingsSync = null;     // do vehicles and cities reach the cloud? null: not known yet
     let renderedRows = null;
     // Odometer at each fill, typed or worked out while linking. Kept beside the
@@ -234,22 +238,43 @@ const dbFirestore = initializeFirestore(app, {
         return { ...DEFAULT_FUEL_CITIES };
     }
 
-    function saveUserFuelCities() {
+    function chooseCity(fuel, city) {
+        const edits = cityEdits();
+        const from = edits[fuel]?.from ?? userFuelCities[fuel];
+        userFuelCities = { ...userFuelCities, [fuel]: city };
         localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(userFuelCities));
-        store.setFlag('cities', Date.now() + Math.random());
+        store.setFlag('cityEdits', { ...edits, [fuel]: { from, at: Date.now() } });
         pushFuelCities();
     }
 
+    /** Cities chosen here and not in the account yet. Release 4 only noted when, not which. */
+    function cityEdits() {
+        const at = store.flag('cities');
+        const before = at ? Object.fromEntries(Object.keys(DEFAULT_FUEL_CITIES)
+            .filter(fuel => userFuelCities[fuel] !== DEFAULT_FUEL_CITIES[fuel])
+            .map(fuel => [fuel, { from: DEFAULT_FUEL_CITIES[fuel], at }])) : {};
+        return { ...before, ...store.flag('cityEdits') };
+    }
+
     function pushFuelCities() {
-        const change = store.flag('cities');
-        if (!currentUser || !change || citiesSent === change) return;
+        const edits = cityEdits();
+        // Sent only after the account's copy was read, and once per change and copy.
+        if (!currentUser || citiesInCloud === null) return;
+        const change = JSON.stringify([edits, citiesInCloud]);
+        if (citiesSent === change) return;
         const uid = currentUser.uid;
         citiesSent = change;
-        setDoc(doc(dbFirestore, 'users', uid, 'settings', 'preferences'), { fuelCities: userFuelCities, updatedAt: change }, { merge: true })
+        const updatedAt = Math.max(1, citiesInCloud + 1, ...Object.values(edits).map(e => e.at));
+        setDoc(doc(dbFirestore, 'users', uid, 'settings', 'preferences'), { fuelCities: userFuelCities, updatedAt }, { merge: true })
             .then(() => {
-                if (store.owner() === uid && store.flag('cities') === change) store.setFlag('cities', undefined);
+                if (store.owner() === uid && JSON.stringify(cityEdits()) === JSON.stringify(edits)) clearCityEdits({});
             })
             .catch(err => console.error('City sync failed:', err));
+    }
+
+    function clearCityEdits(kept) {
+        store.setFlag('cities', undefined);
+        store.setFlag('cityEdits', kept);
     }
 
     /** A city picked here and not uploaded yet beats the older one in the cloud. */
@@ -257,14 +282,17 @@ const dbFirestore = initializeFirestore(app, {
         if (docSnap.metadata.fromCache || docSnap.metadata.hasPendingWrites) return;
         settingsSync = true;
         paintPrivacyNote();
-        const saved = docSnap.data()?.fuelCities;
-        // A choice made on another device after ours replaces it, even if ours was still waiting.
-        if (saved && docSnap.data().updatedAt > store.flag('cities')) store.setFlag('cities', undefined);
-        if (!saved && localStorage.getItem(LS_FUEL_CITIES_KEY) && !store.flag('cities')) store.setFlag('cities', Date.now());
-        if (store.flag('cities')) { pushFuelCities(); return; }
-        if (!saved) return;
-        userFuelCities = { ...DEFAULT_FUEL_CITIES, ...saved };
-        localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(userFuelCities));
+        const { fuelCities: saved, updatedAt = 0 } = docSnap.data() || {};
+        citiesInCloud = updatedAt;
+        if (!saved) {
+            if (localStorage.getItem(LS_FUEL_CITIES_KEY)) pushFuelCities();
+            return;
+        }
+        const { cities, edits } = mergeCities(userFuelCities, cityEdits(), { fuelCities: saved, updatedAt });
+        userFuelCities = cities;
+        localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify(cities));
+        clearCityEdits(edits);
+        if (Object.keys(edits).length) pushFuelCities();
         syncPreferencesUI();
         updateLivePriceUI();
     }
@@ -434,6 +462,14 @@ const dbFirestore = initializeFirestore(app, {
         return true;
     }
 
+    /** Vehicles made without an account, added to those of the account just opened. */
+    function joinVehicles({ extras, meta }) {
+        deriveEntries(store.rows());
+        const account = { list: savedVehicles() || vehicles, archived: removedVehicles, deleted: deletedVehicles };
+        const mine = { list: readSaved(extras[LS_VEHICLES_KEY]), archived: readSaved(meta.flag_removedVehicles), deleted: meta.flag_deletedVehicles || [] };
+        if (!saveVehicles(mergeVehicles(account, mine), { upload: false })) throw new Error('Vehicles could not be added');
+    }
+
     const localSettings = () => ({ list: savedVehicles() || [], archived: removedVehicles, deleted: deletedVehicles });
 
     function settingsIn(docSnap) {
@@ -549,14 +585,21 @@ const dbFirestore = initializeFirestore(app, {
         if (vehicle) {
             const setup = fuelSetup(vehicle, fillsOf(vehicle.id));
             newVehicleName.value = vehicle.name;
-            newVehicleOdometer.value = vehicle.initialOdometer ?? '';
             $('#newPurchaseDate').value = vehicle.purchaseDate || '';
             pick('newVehicleType', VEHICLE_TYPES[vehicle.type] ? vehicle.type : 'Other');
-            pick('newVehicleCondition', vehicle.condition);
+            pick('newVehicleCondition', vehicle.condition || '');
             pick('newPrimaryFuel', setup.primary);
             pickAll('newAdditionalFuel', setup.additionals);
             pick('newDistanceMode', vehicle.distanceMode || '');
         }
+        const tracking = vehicle ? trackingStart(vehicle, fillsOf(vehicle.id)) : { start: localToday(), baseline: null, isFixed: false };
+        newVehicleOdometer.value = tracking.baseline ?? '';
+        $('#newTrackingStart').value = tracking.start || '';
+        $('#newTrackingStart').disabled = tracking.isFixed;
+        $('#newTrackingStart').max = localToday();
+        $('#newTrackingStartHint').textContent = tracking.isFixed
+            ? 'Set when you used Start Fresh. The odometer above is for this tracking period.'
+            : 'Fills you log for earlier dates still count.';
         paintVehicleForm();
         paintFuelPrices(vehicle || {});
         vehicleFormStart = readVehicleForm();
@@ -571,6 +614,7 @@ const dbFirestore = initializeFirestore(app, {
             condition: picked('newVehicleCondition') || undefined,
             // Not knowing it is fine; making one up is not.
             initialOdometer: isNaN(typedStart) ? null : typedStart,
+            trackingStart: $('#newTrackingStart').value || null,
             purchaseDate: $('#newPurchaseDate').value || null,
             primaryFuel: picked('newPrimaryFuel'),
             additionalFuels: pickedAll('newAdditionalFuel'),
@@ -618,11 +662,26 @@ const dbFirestore = initializeFirestore(app, {
         const changes = vehicleChanges();
         if (!Object.keys(changes).length) { showToast('Nothing to save'); return true; }
         if ('primaryFuel' in changes && !changes.primaryFuel) { showToast('Choose the main fuel'); return false; }
-        if (changes.initialOdometer < 0) { showToast('The odometer cannot be below 0'); return false; }
-        if (!changeVehicle(vehicle.id, updateVehicle(vehicle, changes))) return false;
+        const wrongStart = trackingProblem(changes, vehicle);
+        if (wrongStart) { showToast(wrongStart); return false; }
+        deriveEntries(store.rows());
+        const latest = vehicles.find(v => v.id === profileId);
+        if (!latest) { showToast('This vehicle is no longer on your list'); return false; }
+        const { initialOdometer: baseline, trackingStart: start, ...settings } = changes;
+        const tracking = { ...('initialOdometer' in changes && { baseline }), ...('trackingStart' in changes && { start }) };
+        if (!changeVehicle(latest.id, withTrackingStart(updateVehicle(latest, settings), fillsOf(latest.id), tracking))) return false;
         showVehicleChange(currentUser && !vehiclesLive ? `Saved ${changes.name || vehicle.name} on this device` : `Saved ${changes.name || vehicle.name}`);
         openProfile(vehicle.id, { keepPlace: true });
         return true;
+    }
+
+    /** What is wrong with where tracking starts, or null. */
+    function trackingProblem({ initialOdometer, trackingStart: start }, vehicle) {
+        if (initialOdometer < 0) return 'The odometer cannot be below 0';
+        if (!start) return null;
+        if (start > localToday()) return 'Tracking cannot start in the future';
+        const first = vehicle && fillsOf(vehicle.id).map(f => f.date).sort()[0];
+        return first && start > first ? `Tracking cannot start after your first fill on ${formatDatePretty(first)}` : null;
     }
 
     function openVehicleModalDialog() {
@@ -636,10 +695,6 @@ const dbFirestore = initializeFirestore(app, {
     }
 
     function paintVehicleForm() {
-        const condition = picked('newVehicleCondition');
-        $('#newVehicleOdometerHint').textContent = condition === 'used'
-            ? 'Enter what the odometer shows now. Kilometres before today are not counted as yours. Leave it empty if you do not know.'
-            : 'Usually 0. Change it if the vehicle already had some delivery kilometres.';
         // A vehicle cannot have its main fuel as an additional one too.
         const primary = picked('newPrimaryFuel');
         $$('input[name="newAdditionalFuel"]').forEach((box) => {
@@ -677,22 +732,13 @@ const dbFirestore = initializeFirestore(app, {
         paintFuelPrices(typed);
     }
 
-    function onConditionChange() {
-        const isUsed = picked('newVehicleCondition') === 'used';
-        if (!editingVehicleId) {
-            if (isUsed && newVehicleOdometer.value === '0') newVehicleOdometer.value = '';
-            if (!isUsed && newVehicleOdometer.value === '') newVehicleOdometer.value = '0';
-        }
-        paintVehicleForm();
-    }
-
     function handleSaveVehicle(e) {
         e.preventDefault();
         if (editingVehicleId) { saveVehicleChanges(); return; }
         const input = readVehicleForm();
-        if (!input.condition) { showToast('Choose new or second-hand'); return; }
         if (!input.primaryFuel) { showToast('Choose the main fuel'); return; }
-        if (input.initialOdometer < 0) { showToast('The odometer cannot be below 0'); return; }
+        const wrongStart = trackingProblem(input);
+        if (wrongStart) { showToast(wrongStart); return; }
 
         const vehicle = stamped({}, createVehicle(input, knownVehicles(), entries, `v-${generateId()}`, deletedVehicles));
         if (!saveVehicles({ list: [...vehicles, vehicle] })) return;
@@ -797,6 +843,8 @@ const dbFirestore = initializeFirestore(app, {
     function archiveVehicle(vehicle) {
         const count = fillsOf(vehicle.id).length;
         showConfirm(`Archive ${vehicle.name}? It leaves the fuel form. ${count ? `Its ${count} ${count === 1 ? 'fill stays' : 'fills stay'} in your history and totals.` : ''} You can restore it from the Data page.`, () => {
+            // It may have been changed elsewhere while this was open.
+            vehicle = findVehicle(vehicle.id) || vehicle;
             const saved = saveVehicles({ list: vehicles.filter(v => v.id !== vehicle.id), archived: [...removedVehicles, stamped(vehicle, vehicle, { state: true })] });
             if (!saved) return;
             showVehicleChange(`${vehicle.name} archived`);
@@ -886,6 +934,8 @@ const dbFirestore = initializeFirestore(app, {
         if (!start || start < earliest || start > latest) { showToast(`Choose a date from ${formatDatePretty(earliest || latest)} to ${formatDatePretty(latest)}`); return; }
         if (!mode) { showToast('Choose trip meter or odometer'); return; }
         if (!primaryFuel) { showToast('Choose the main fuel'); return; }
+        // It may have been changed elsewhere while this was open.
+        vehicle = findVehicle(vehicle.id) || vehicle;
         const next = stamped(vehicle, startFresh(vehicle, {
             start, mode, primaryFuel, baseline: parseFloat($('#freshBaseline').value), additionalFuels: pickedAll('freshExtra'),
         }, generateId()));
@@ -1019,6 +1069,7 @@ const dbFirestore = initializeFirestore(app, {
     //  INIT
     // ═══════════════════════════════════════════════════════
     async function init() {
+        if (isLoggedOut(store.owner())) store.signedOut({ hide: true });
         userFuelCities = loadUserFuelCities();
         store.refresh();
         populateCityDropdowns();
@@ -1082,9 +1133,10 @@ const dbFirestore = initializeFirestore(app, {
             try {
                 store.resolveOwner(user ? user.uid : null);
                 if (user) {
+                    noteLogOut(null);
                     sync.start(user.uid);
                 } else {
-                    store.signedOut();
+                    store.signedOut({ hide: isLoggedOut(store.owner()) });
                 }
             } catch (err) {
                 console.error('Could not prepare local data:', err);
@@ -1095,6 +1147,7 @@ const dbFirestore = initializeFirestore(app, {
             showLocalData();
             if (isSwitch) resetForm();
             if (user) loadFirestoreData();
+            else if (store.hasAccount()) showToast('Your Google session ended. Showing this device\'s copy: sign in to sync');
         });
     }
 
@@ -1143,7 +1196,7 @@ const dbFirestore = initializeFirestore(app, {
         }
         paintSyncBadge();
         paintWelcome();
-        if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
+        if (dataStorageType) dataStorageType.textContent = describeSync(storageStatus());
     }
 
     function updateAuthUI(isSignedIn = Boolean(currentUser)) {
@@ -1156,8 +1209,7 @@ const dbFirestore = initializeFirestore(app, {
 
     async function handleLoginClick() {
         if (currentUser) {
-            await signOut(auth);
-            showToast('Logged out');
+            await logOut();
         } else {
             const provider = new GoogleAuthProvider();
             try {
@@ -1169,13 +1221,25 @@ const dbFirestore = initializeFirestore(app, {
         }
     }
 
+    async function logOut() {
+        const waiting = sync.status().state === 'undecided' ? 0 : sync.status().waiting;
+        try {
+            noteLogOut(currentUser.uid);
+            await signOut(auth);
+            showToast(waiting ? `Logged out. ${waiting} not uploaded yet: kept here until you sign in again` : 'Logged out. This account is hidden here until you sign in again');
+        } catch (err) {
+            noteLogOut(null);
+            showToast('Logout failed: ' + err.message);
+        }
+    }
+
     function stopListening() {
         for (const unsubscribe of [unsubscribeSnapshot, unsubscribeVehiclesSnapshot, unsubscribePreferencesSnapshot]) {
             if (unsubscribe) unsubscribe();
         }
         unsubscribeSnapshot = unsubscribeVehiclesSnapshot = unsubscribePreferencesSnapshot = null;
         vehiclesLive = false;
-        citiesSent = settingsSync = null;
+        citiesSent = citiesInCloud = settingsSync = null;
     }
 
     function listenToSettings() {
@@ -1304,8 +1368,7 @@ const dbFirestore = initializeFirestore(app, {
                 if (vehicle?.cities?.[fuelType]) {
                     changeVehicle(vehicle.id, { cities: { ...vehicle.cities, [fuelType]: newCity } });
                 } else {
-                    userFuelCities[fuelType] = newCity;
-                    saveUserFuelCities();
+                    chooseCity(fuelType, newCity);
                     syncPreferencesUI();
                 }
                 updateLivePriceUI({ forceInput: true });
@@ -1317,8 +1380,7 @@ const dbFirestore = initializeFirestore(app, {
 
         if (prefPetrolCity) {
             prefPetrolCity.addEventListener('change', (e) => {
-                userFuelCities.Petrol = e.target.value;
-                saveUserFuelCities();
+                chooseCity('Petrol', e.target.value);
                 syncPreferencesUI();
                 const isPetrol = $('input[name="fuelType"]:checked')?.value === 'Petrol';
                 updateLivePriceUI({ forceInput: isPetrol });
@@ -1328,8 +1390,7 @@ const dbFirestore = initializeFirestore(app, {
 
         if (prefCngCity) {
             prefCngCity.addEventListener('change', (e) => {
-                userFuelCities.CNG = e.target.value;
-                saveUserFuelCities();
+                chooseCity('CNG', e.target.value);
                 syncPreferencesUI();
                 const isCng = $('input[name="fuelType"]:checked')?.value === 'CNG';
                 updateLivePriceUI({ forceInput: isCng });
@@ -1364,13 +1425,23 @@ const dbFirestore = initializeFirestore(app, {
         historySearch.addEventListener('input', renderHistory);
 
         // Empty state → go to dashboard
-        emptyAddBtn.addEventListener('click', () => navigate('dashboard'));
+        emptyAddBtn.addEventListener('click', () => {
+            if (!entries.length) { navigate('dashboard'); return; }
+            activeFilter = 'All';
+            historySearch.value = '';
+            renderFilters();
+            renderHistory();
+        });
 
         // Data actions
         exportJsonBtn.addEventListener('click', exportBackup);
-        exportCsvBtn.addEventListener('click', exportCSV);
+        exportCsvBtn.addEventListener('click', () => exportCSV(entries, 'all'));
+        $('#exportFilteredBtn').addEventListener('click', () => exportCSV(shownFills(), 'filtered'));
+        $('#openFiltersBtn').addEventListener('click', () => navigate('history'));
         importFile.addEventListener('change', handleImport);
         clearBtn.addEventListener('click', handleClear);
+        $('#addLocalBtn').addEventListener('click', askAddLocal);
+        $('#hideAccountBtn').addEventListener('click', hideAccount);
 
         // Confirm dialog
         confirmNo.addEventListener('click', () => confirmOverlay.classList.add('hidden'));
@@ -1380,7 +1451,6 @@ const dbFirestore = initializeFirestore(app, {
         closeVehicleModal.addEventListener('click', closeVehicleModalDialog);
         cancelVehicleBtn.addEventListener('click', closeVehicleModalDialog);
         vehicleForm.addEventListener('submit', handleSaveVehicle);
-        $$('input[name="newVehicleCondition"]').forEach(r => r.addEventListener('change', onConditionChange));
         $$('input[name="newPrimaryFuel"], input[name="newAdditionalFuel"]').forEach(r => r.addEventListener('change', onFuelChoice));
         $('#manageVehiclesList').addEventListener('click', (e) => {
             const row = e.target.closest('button[data-vehicle]');
@@ -1463,6 +1533,8 @@ const dbFirestore = initializeFirestore(app, {
     }
 
     function changeVehicle(id, change) {
+        // Another tab may have saved since this list was read.
+        deriveEntries(store.rows());
         return saveVehicles({ list: vehicles.map(v => (v.id === id ? stamped(v, { ...v, ...change }) : v)) });
     }
 
@@ -1578,8 +1650,8 @@ const dbFirestore = initializeFirestore(app, {
         if (mode === 'odometer') {
             const label = 'Odometer Reading (km)';
             if (!hasPrevious) {
-                const start = vehicle.periods?.find(p => p.id === draft?.period)?.baseline ?? vehicle.initialOdometer;
-                return [label, `${first}: enter what the odometer shows now.${start > 0 ? ` It started at ${formatNumber(start)} km.` : ''}`];
+                const start = baselineOf(vehicle, draft?.period);
+                return [label, `${first}: enter what the odometer shows now.${start !== null ? ` It started at ${formatNumber(start)} km.` : ''}`];
             }
             if (missedBefore) return [label, 'The last fill keeps its cost, but its distance stays unknown. Counting starts again from this reading.'];
             return [label, preview.before === undefined
@@ -1670,11 +1742,11 @@ const dbFirestore = initializeFirestore(app, {
         return null;
     }
 
-    function warningText(code, { reading, preview, vehicle }) {
+    function warningText(code, { reading, preview, vehicle, draft }) {
         const km = (n) => `${formatNumber(n)} km`;
         return {
             lower: () => `${km(reading)} is less than the last reading of ${km(preview.before)}. If the meter was replaced or reset, save it: the last fill then has no known distance and counting starts again from here.`,
-            'below-start': () => `${km(reading)} is less than the ${km(vehicle.initialOdometer)} you registered ${vehicle.name} with.`,
+            'below-start': () => `${km(reading)} is less than the ${km(baselineOf(vehicle, draft?.period))} where tracking of ${vehicle.name} started.`,
             'above-next': () => `${km(reading)} is more than the reading at a later fill.`,
             crossing: () => `The last three digits are lower than at the last fill, so this is read as ${km(reading)}. If that is wrong, go back and use Full reading.`,
             ambiguous: () => `This is read as ${km(reading)}. If it should be ${km(reading + 1000)}, go back and use Full reading.`,
@@ -1704,7 +1776,7 @@ const dbFirestore = initializeFirestore(app, {
         const { primary, additionals } = fuelSetup(vehicle, fillsOf(vehicle.id));
         const change = {
             ...(!vehicle.primaryFuel && primary && { primaryFuel: primary, additionalFuels: additionals, additionalFuel: additionals[0] || null }),
-            ...(!vehicle.distanceMode && role === 'primary' && MODE_NAMES[mode] && { distanceMode: mode }),
+            ...(!vehicle.distanceMode && role === 'primary' && mode && mode !== 'unknown' && { distanceMode: mode }),
         };
         // The fill is saved either way; at worst the app asks again next time.
         if (Object.keys(change).length) changeVehicle(vehicle.id, change);
@@ -1723,6 +1795,7 @@ const dbFirestore = initializeFirestore(app, {
             // On this device before anything else. Uploading carries on by itself.
             sync.commit({ set: [{ ...form.draft, id: editingId || generateId() }] });
             if (!wasEditing) rememberSetup(form);
+            keepStorage();
 
             setTimeout(() => {
                 submitBtn.innerHTML = `<span class="icon text-[18px]" data-icon="check" aria-hidden="true"></span><span>Saved!</span>`;
@@ -2222,11 +2295,11 @@ const dbFirestore = initializeFirestore(app, {
         row.innerHTML = `
             <span class="icon text-[18px] text-on-surface-variant" data-icon="local_gas_station" aria-hidden="true"></span>
             <span class="flex flex-col min-w-0 flex-1 gap-[1px]">
-                <span class="text-sm text-on-surface truncate">
+                <span class="text-sm text-on-surface break-words">
                     <b>Additional ${esc(entry.fuelType)}</b>
                     <span class="text-on-surface-variant">· ${iconOf(entry)} ${esc(nameOf(entry))} · ${esc(formatDatePretty(entry.date))}</span>
                 </span>
-                <span class="hint truncate">${amount} at ${price} · cost only, no mileage</span>
+                <span class="hint">${amount} at ${price} · cost only, no mileage</span>
             </span>
             <span class="text-base font-bold text-on-surface whitespace-nowrap">₹${formatNumber(entry.spent)}</span>
             <span class="icon text-[16px] text-on-surface-variant" data-icon="edit" aria-hidden="true"></span>`;
@@ -2316,7 +2389,20 @@ const dbFirestore = initializeFirestore(app, {
         return clone;
     }
 
-    function renderHistory() {
+    function paintEmptyHistory() {
+        const isHidden = entries.length > 0;
+        $('#historyEmptyTitle').textContent = isHidden ? 'No Matching Refuels' : 'No Refuels Logged Yet';
+        $('#historyEmptyText').textContent = isHidden
+            ? 'No fill matches this search or filter. Your entries are still here.'
+            : 'Your history is currently empty. Start tracking your fuel stops to see efficiency metrics here.';
+        $('#emptyAddText').textContent = isHidden ? 'Show All' : 'Add First Entry';
+        $('#emptyAddIcon').dataset.icon = isHidden ? 'close' : 'add_circle';
+    }
+
+    const isFiltering = () => activeFilter !== 'All' || historySearch.value.trim() !== '';
+
+    /** The fills History shows now, latest first. The filtered export is exactly these. */
+    function shownFills() {
         const searchTerm = historySearch ? historySearch.value.toLowerCase().trim() : '';
 
         let filtered = [...entries];
@@ -2344,9 +2430,17 @@ const dbFirestore = initializeFirestore(app, {
             const dc = b.date.localeCompare(a.date);
             return dc !== 0 ? dc : b.createdAt - a.createdAt;
         });
+        return filtered;
+    }
+
+    function renderHistory() {
+        const filtered = shownFills();
+        $('#exportFilteredBtn').classList.toggle('hidden', !isFiltering() || !filtered.length);
+        $('#exportFilteredText').textContent = `Export ${filtered.length} Filtered ${filtered.length === 1 ? 'Record' : 'Records'} (CSV)`;
 
         // Show/hide states
         if (filtered.length === 0) {
+            paintEmptyHistory();
             historyEmpty.classList.remove('hidden');
             historyEmpty.classList.add('flex');
             historyList.classList.add('hidden');
@@ -2388,13 +2482,64 @@ const dbFirestore = initializeFirestore(app, {
 
     function updateDataPage() {
         if (dataEntryCount) dataEntryCount.textContent = entries.length;
-        if (dataStorageType) dataStorageType.textContent = describeSync(sync.status());
+        if (dataStorageType) dataStorageType.textContent = describeSync(storageStatus());
         paintPrivacyNote();
         renderManageVehiclesUI();
     }
 
     function paintPrivacyNote() {
-        $('#data-privacy-note').textContent = describePrivacy({ signedIn: Boolean(currentUser), settingsSync });
+        const hidden = loggedOutAccount();
+        $('#data-privacy-note').textContent = describePrivacy({
+            signedIn: Boolean(currentUser), email: currentUser?.email, settingsSync,
+            isAccountCopy: store.hasAccount(), hasHidden: Boolean(hidden) && store.isAside(hidden),
+        });
+        const kept = keptApart();
+        $('#addLocalBtn').classList.toggle('hidden', !kept);
+        if (kept) $('#addLocalText').textContent = `${kept.text}, made without an account. Nothing is added until you confirm.`;
+        $('#hideAccountBtn').classList.toggle('hidden', !accountKnown || Boolean(currentUser) || !store.hasAccount());
+    }
+
+    // ─── Records kept separate from the account ───
+    /** What this device keeps apart from the account in use, or null. */
+    function keptApart() {
+        if (!currentUser || sync.status().state === 'undecided') return null;
+        const fuel = store.localAside();
+        const items = openInventory();
+        const counted = {
+            entries: fuel?.rows || [], vehicles: readSaved(fuel?.extras[LS_VEHICLES_KEY]), archivedVehicles: readSaved(fuel?.meta.flag_removedVehicles),
+            purchases: items?.localAside()?.rows || [],
+        };
+        return Object.values(counted).some(list => list.length) ? { ...counted, text: countText(counted) } : null;
+    }
+
+    function askAddLocal() {
+        const kept = keptApart();
+        if (!kept) return;
+        const uid = currentUser.uid;
+        showConfirm(`Add ${kept.text} to ${currentUser.email || 'this Google account'}? They become part of that account and no longer show after you log out.`, () => {
+            if (uid !== currentUser?.uid) { showToast('Account changed. Nothing was added'); return; }
+            try {
+                sync.addLocal();
+                if (kept.purchases.length) openInventory()?.addLocal();
+                pushVehicles();
+                showLocalData();
+                showToast(`Added ${kept.text}${kept.purchases.length ? '. Open Items to sync them' : ''}`);
+            } catch (err) {
+                console.error('Local records not added:', err);
+                showLocalData();
+                showToast('Not everything was added: storage is full. You can try again');
+            }
+        }, { yes: 'Add', destructive: false });
+    }
+
+    /** For a session that ended by itself: the same as logging out. */
+    function hideAccount() {
+        noteLogOut(store.owner());
+        closeAccountWork();
+        store.signedOut({ hide: true });
+        showLocalData();
+        resetForm();
+        showToast('This account is hidden here until you sign in again');
     }
 
     // ═══════════════════════════════════════════════════════
@@ -2407,7 +2552,7 @@ const dbFirestore = initializeFirestore(app, {
     function openInventory() {
         const items = createStore({ storage: localStorage, key: LS_INVENTORY_KEY });
         items.resolveOwner(currentUser ? currentUser.uid : null);
-        if (!currentUser) { items.signedOut(); return items; }
+        if (!currentUser) { items.signedOut({ hide: isLoggedOut(items.owner()) }); return items; }
         const session = createSync({ store: items });
         session.start(currentUser.uid);
         return session.status().state === 'undecided' ? null : items;
@@ -2454,7 +2599,7 @@ const dbFirestore = initializeFirestore(app, {
                 recovered: { fuel: ownRecovered(store), inventory: ownRecovered(items) },
                 account: store.unclaimed() ? null : store.owner(),
             });
-            downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `fuel-tracker-backup-${todayStr()}.json`);
+            downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `fuel-tracker-backup-${localToday()}.json`);
             const upToDate = !currentUser || (complete && sync.isLive());
             showToast(upToDate ? `📥 Backup: ${countText(backup)}` : 'Backup has this device\'s copy only: account not reachable');
         } catch (err) {
@@ -2472,17 +2617,19 @@ const dbFirestore = initializeFirestore(app, {
         return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || 'fuel cities';
     }
 
-    function exportCSV() {
-        if (entries.length === 0) { showToast('No data to export'); return; }
-        const headers = ['Date', 'Fuel Type', 'Vehicle Type', 'KM', 'Fuel Price', 'Amount Spent', 'Quantity', 'Mileage', 'Unit', 'Cost/km', 'Distance', 'Entered As'];
-        const rows = entries.map(e => [
+    /** `scope`: 'all' or 'filtered', for the file name. */
+    function exportCSV(list, scope) {
+        if (list.length === 0) { showToast('No fuel records to export'); return; }
+        const headers = ['Date', 'Fuel Type', 'Vehicle Type', 'KM', 'Fuel Price', 'Amount Spent', 'Quantity', 'Mileage', 'Unit', 'Cost/km', 'Distance', 'Entered As', 'Vehicle ID', 'Fuel Role', 'Status', 'Tracking Period Start'];
+        const rows = list.map(e => [
             e.date, e.fuelType, nameOf(e), readLog(e) ? readLog(e).reading : e.km, e.price,
-            e.spent, e.qty, e.mileage, e.unit, e.costPerKm, e.distanceDriven, readLog(e)?.mode
+            e.spent, e.qty, e.mileage, e.unit, e.costPerKm, e.distanceDriven, readLog(e)?.mode,
+            keyOf(e), e.status === 'support' ? 'additional' : 'main', e.status, periodOf.get(e.id)?.slice(0, 10),
         ]);
         const csv = [headers, ...rows].map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
         const blob = new Blob([csv], { type: 'text/csv' });
-        downloadBlob(blob, `fuel-tracker-${todayStr()}.csv`);
-        showToast('📄 Exported as CSV');
+        downloadBlob(blob, `fuel-tracker-${scope}-${localToday()}.csv`);
+        showToast(`📄 Exported ${list.length} fuel ${list.length === 1 ? 'record' : 'records'} as CSV`);
     }
 
     async function handleImport(e) {
@@ -2496,7 +2643,11 @@ const dbFirestore = initializeFirestore(app, {
             if (blocked) { showToast(blocked); return; }
 
             const isEmpty = !entries.length && !items.rows().length && !localStorage.getItem(LS_VEHICLES_KEY);
-            const target = restoreTarget(backup.account, { signedInAs: currentUser?.uid, owner: store.owner(), isEmpty });
+            const target = restoreTarget(backup.account, {
+                signedInAs: currentUser?.uid, owner: store.owner(),
+                // That account's own copy waits here for its sign-in; a second one would go out of step.
+                isEmpty: isEmpty && !store.isAside(backup.account) && !items.isAside(backup.account),
+            });
             const refusal = {
                 'other-account': 'This backup belongs to another Google account. Sign in to that account to restore it',
                 'sign-in': 'This backup belongs to a Google account. Sign in to it first, so it is not mixed with the entries here',
@@ -2505,13 +2656,13 @@ const dbFirestore = initializeFirestore(app, {
 
             const plan = planRestore(backup, items);
             const skipped = backup.rejected ? `, ${backup.rejected} damaged skipped` : '';
-            if (!plan.entries.length && !plan.purchases.length && !plan.vehicles.length && !plan.archivedVehicles.length && !plan.cities) {
+            if (!plan.entries.length && !plan.purchases.length && !plan.vehicles.length && !plan.cities) {
                 showToast(`Everything in this file is already here${skipped}`);
                 return;
             }
             const uid = currentUser?.uid;
             const doubt = target === 'unknown' && currentUser
-                ? ` This older file does not say which account it came from. It will be added to ${currentUser.email || 'the account you are signed in to'}.` : '';
+                ? ` This file does not name an account. It will be added to ${currentUser.email || 'the account you are signed in to'}.` : '';
             showConfirm(`Restore ${countText(plan)} from this file? Nothing you have now will be deleted.${doubt}`, () => {
                 if (uid !== currentUser?.uid) { showToast('Account changed. Choose the file again'); return; }
                 if (target === 'claim') {
@@ -2530,38 +2681,23 @@ const dbFirestore = initializeFirestore(app, {
     /** Only what is missing here, or was edited later than the copy here. */
     function planRestore(backup, items) {
         // Until a vehicle is saved, the list on screen is only the starting examples.
-        const current = localStorage.getItem(LS_VEHICLES_KEY) ? vehicles : [];
-        const here = new Set([...current, ...removedVehicles].map(v => v.id.toLowerCase()));
-        const isNew = (v) => !here.has(String(v.id ?? v.name).toLowerCase());
-        const isActive = (v) => current.some(c => c.id.toLowerCase() === String(v.id ?? v.name).toLowerCase());
-        // An archived vehicle stays archived, whatever it was when the backup was made.
-        const merged = addVehicles(current, backup.vehicles.filter(v => isNew(v) || isActive(v)));
+        const current = { list: localStorage.getItem(LS_VEHICLES_KEY) ? vehicles : [], archived: removedVehicles, deleted: deletedVehicles };
+        const settings = restoreVehicles(current, { list: readSaved(backup.vehicles), archived: readSaved(backup.archivedVehicles) }, Date.now());
+        const changed = (now, before) => now.filter(v => !before.includes(v));
         return {
             entries: newerRows(entries, backup.entries),
             purchases: newerRows(items.rows(), backup.purchases),
-            vehicles: merged.filter(v => !current.includes(v)),
-            archivedVehicles: backup.archivedVehicles.filter(isNew),
-            allVehicles: merged,
+            settings,
+            vehicles: [...changed(settings.list, current.list), ...changed(settings.archived, current.archived)],
             cities: localStorage.getItem(LS_FUEL_CITIES_KEY) ? null : backup.cities,
         };
     }
 
     function restore(plan, items, skipped) {
         try {
-            if (plan.vehicles.length || plan.archivedVehicles.length) {
-                // Restoring is a choice made now, so it also undoes an earlier permanent delete.
-                // The edit time stays, so newer settings in the account are not replaced by it.
-                const restoredAt = Date.now();
-                const back = (v) => (plan.vehicles.includes(v) || plan.archivedVehicles.includes(v) ? { ...v, restoredAt } : v);
-                const all = readSaved(plan.allVehicles.map(back));
-                const archived = readSaved([...removedVehicles, ...plan.archivedVehicles.map(back)]);
-                const ids = new Set([...all, ...archived].map(v => v.id));
-                if (!saveVehicles({ list: all, archived, deleted: deletedVehicles.filter(v => !ids.has(v.id)) })) return;
-            }
-            if (plan.cities) {
-                userFuelCities = { ...DEFAULT_FUEL_CITIES, ...plan.cities };
-                saveUserFuelCities();
-            }
+            if (plan.vehicles.length && !saveVehicles(plan.settings)) return;
+            // Not noted as a choice made now: cities already in the account stay.
+            if (plan.cities) localStorage.setItem(LS_FUEL_CITIES_KEY, JSON.stringify({ ...DEFAULT_FUEL_CITIES, ...plan.cities }));
             if (plan.purchases.length) items.commit({ set: plan.purchases, revive: true });
             if (plan.entries.length) sync.commit({ set: plan.entries, revive: true });
             showLocalData();
@@ -2576,11 +2712,11 @@ const dbFirestore = initializeFirestore(app, {
 
     function handleClear() {
         if (entries.length === 0) { showToast('Already empty'); return; }
-        showConfirm('Delete ALL entries? This cannot be undone.', async () => {
+        showConfirm('Delete ALL fuel entries? Vehicles and items stay. This cannot be undone.', async () => {
             sync.commit({ del: entries.map(en => en.id) });
             render();
             resetForm();
-            showToast('🗑️ All data cleared');
+            showToast('🗑️ Fuel entries deleted');
         });
     }
 
@@ -2601,10 +2737,6 @@ const dbFirestore = initializeFirestore(app, {
     function formatNumber(n) {
         if (typeof n !== 'number' || isNaN(n)) return '0';
         return n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
-    }
-
-    function todayStr() {
-        return new Date().toISOString().slice(0, 10);
     }
 
     function downloadBlob(blob, filename) {
@@ -2646,7 +2778,7 @@ const dbFirestore = initializeFirestore(app, {
 
     // ─── Sync status ───
     function initSyncStatus() {
-        paintSyncBadge = initSyncBadge({ getStatus: sync.status, onRetry: reconnect });
+        paintSyncBadge = initSyncBadge({ getStatus: storageStatus, onRetry: reconnect });
         window.addEventListener('offline', () => sync.disconnected());
         window.addEventListener('online', reconnect);
         document.addEventListener('visibilitychange', () => {
@@ -2654,11 +2786,17 @@ const dbFirestore = initializeFirestore(app, {
         });
         // Another tab saved: show its rows instead of a stale list.
         window.addEventListener('storage', (e) => {
-            if (e.key !== LS_KEY) return;
-            deriveEntries(store.rows());
-            renderVehiclesUI();
-            render();
+            if ([LS_KEY, LS_VEHICLES_KEY, LS_FUEL_CITIES_KEY].includes(e.key)) showOtherTab();
         });
+    }
+
+    function showOtherTab() {
+        deriveEntries(store.rows());
+        userFuelCities = loadUserFuelCities();
+        syncPreferencesUI();
+        renderVehiclesUI();
+        render();
+        if (profileId && !hasUnsavedVehicle()) openProfile(profileId, { keepPlace: true });
     }
 
     // ─── Go ───

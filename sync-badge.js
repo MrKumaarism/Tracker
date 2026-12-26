@@ -9,22 +9,26 @@
 const SLOW_SYNC_MS = 10000;
 
 /** Wording for the Data page, where the state is always shown. */
-export function describeSync({ state, waiting }) {
+export function describeSync({ state, waiting, isChecking, isAccountCopy, isOffline }) {
+    const usesAccount = state !== 'local' || isChecking;
+    if (isOffline && usesAccount && state !== 'undecided') return waiting ? `Offline, ${waiting} waiting to sync` : 'Offline, will sync later';
     return {
-        local: 'This device',
+        local: isChecking ? 'Connecting to your account' : isAccountCopy ? 'Session ended, account copy not syncing' : 'This device only',
         undecided: 'Waiting for your choice',
         failed: 'Sync problem',
         pending: `${waiting} waiting to sync`,
-        connecting: 'This device + Google',
+        connecting: 'Connecting to your account',
         synced: 'Synced with Google',
     }[state];
 }
 
 /** Where the data is kept, for the Data page. settingsSync: do vehicles and cities reach the account? */
-export function describePrivacy({ signedIn, settingsSync }) {
-    if (!signedIn) return 'Your data is saved on this device only. Sign in with Google to keep a copy in your account.';
-    if (settingsSync) return 'Your fuel entries, items, vehicles and fuel cities are saved on this device and copied to your account, stored with Google Firebase.';
-    const synced = 'Your fuel entries and items are saved on this device and copied to your account, stored with Google Firebase.';
+export function describePrivacy({ signedIn, email, isAccountCopy, hasHidden, settingsSync }) {
+    if (!signedIn && isAccountCopy) return 'Your Google session ended. This is the account\'s copy on this device: new entries are added to it and sync when you sign in again.';
+    if (!signedIn) return 'Your data is saved on this device only, and everything works without an account. Clearing the browser\'s data deletes it, so save a Full Backup now and then. Signing in is optional and keeps a copy in your Google account.' + (hasHidden ? ' The account that logged out here is hidden until it signs in again.' : '');
+    const who = email ? `Signed in as ${email}. ` : '';
+    if (settingsSync) return who + 'Your fuel entries, items, vehicles and fuel cities are saved on this device and copied to your account, stored with Google Firebase.';
+    const synced = who + 'Your fuel entries and items are saved on this device and copied to your account, stored with Google Firebase.';
     return settingsSync === false ? `${synced} Vehicles and fuel cities are saved on this device only; a backup includes them.` : synced;
 }
 
@@ -39,6 +43,21 @@ export function rememberSignIn(isSignedIn) {
     } catch (err) {
         console.error('Sign-in state not remembered:', err);
     }
+}
+
+// Set when the person logs out, not when a session ends by itself: only then
+// is the account's copy put out of sight, on both pages.
+const LOGGED_OUT_KEY = 'tracker_logged_out';
+export const loggedOutAccount = () => localStorage.getItem(LOGGED_OUT_KEY);
+export const isLoggedOut = (uid) => Boolean(uid) && localStorage.getItem(LOGGED_OUT_KEY) === uid;
+export function noteLogOut(uid) {
+    if (uid) localStorage.setItem(LOGGED_OUT_KEY, uid);
+    else localStorage.removeItem(LOGGED_OUT_KEY);
+}
+
+/** Asks the browser not to clear this device's only copy when space runs low. */
+export function keepStorage() {
+    navigator.storage?.persist?.().catch(err => console.warn('Storage may be cleared by the browser:', err));
 }
 
 export function initSyncBadge({ getStatus, onRetry }) {
@@ -66,6 +85,7 @@ export function initSyncBadge({ getStatus, onRetry }) {
 
     function paint() {
         const { state } = getStatus();
+        for (const el of document.querySelectorAll('[data-storage-state]')) el.textContent = describeSync(getStatus());
         if (state !== 'pending') {
             clearTimeout(slowTimer);
             slowTimer = null;

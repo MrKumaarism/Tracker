@@ -3,7 +3,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
-import { initSyncBadge, wasSignedIn, rememberSignIn } from "./sync-badge.js";
+import { initSyncBadge, wasSignedIn, rememberSignIn, isLoggedOut, noteLogOut, keepStorage } from "./sync-badge.js";
 
 // ponytail: config duplicated from app.js on purpose — fuel tracker stays untouched.
 const firebaseConfig = {
@@ -79,7 +79,7 @@ const dbFirestore = initializeFirestore(app, {
         markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
-            `${count} ${count === 1 ? 'purchase' : 'purchases'} on this device ${count === 1 ? 'is' : 'are'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? If you keep ${count === 1 ? 'it' : 'them'} separate, sign out to see ${count === 1 ? 'it' : 'them'} again.`,
+            `This device has ${count} ${count === 1 ? 'purchase' : 'purchases'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? Kept separate, ${count === 1 ? 'it stays' : 'they stay'} on this device, ${count === 1 ? 'shows' : 'show'} again when you log out, and can be added later on the Data page of Fuel.`,
             () => reply(true),
             { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
         ),
@@ -587,6 +587,7 @@ const dbFirestore = initializeFirestore(app, {
     function initAuth() {
         // What is on this device shows at once; the account catches up after.
         updateAuthUI(wasSignedIn());
+        if (isLoggedOut(store.owner())) store.signedOut({ hide: true });
         showLocalData();
         onAuthStateChanged(auth, (user) => {
             rememberSignIn(Boolean(user));
@@ -601,8 +602,8 @@ const dbFirestore = initializeFirestore(app, {
             updateAuthUI();
             try {
                 store.resolveOwner(user ? user.uid : null);
-                if (user) sync.start(user.uid);
-                else store.signedOut();
+                if (user) { noteLogOut(null); sync.start(user.uid); }
+                else store.signedOut({ hide: isLoggedOut(store.owner()) });
             } catch (err) {
                 console.error('Could not prepare local data:', err);
                 sync.stop();
@@ -613,7 +614,7 @@ const dbFirestore = initializeFirestore(app, {
             if (user) loadFirestoreData();
             // Signed out means this is the last synced copy on this device,
             // not the account. Say so — silence here looks like lost data.
-            else if (purchases.length) showToast('Signed out — showing the offline copy. Sign in to sync.');
+            else if (purchases.length && store.hasAccount()) showToast('Your Google session ended. Showing this device\'s copy: sign in to sync');
         });
     }
 
@@ -648,8 +649,7 @@ const dbFirestore = initializeFirestore(app, {
 
     async function handleLoginClick() {
         if (currentUser) {
-            await signOut(auth);
-            showToast('Logged out');
+            await logOut();
         } else {
             try {
                 await signInWithPopup(auth, new GoogleAuthProvider());
@@ -657,6 +657,18 @@ const dbFirestore = initializeFirestore(app, {
             } catch (err) {
                 showToast('Login failed: ' + err.message);
             }
+        }
+    }
+
+    async function logOut() {
+        const waiting = sync.status().state === 'undecided' ? 0 : sync.status().waiting;
+        try {
+            noteLogOut(currentUser.uid);
+            await signOut(auth);
+            showToast(waiting ? `Logged out. ${waiting} not uploaded yet: kept here until you sign in again` : 'Logged out. This account is hidden here until you sign in again');
+        } catch (err) {
+            noteLogOut(null);
+            showToast('Logout failed: ' + err.message);
         }
     }
 
@@ -866,6 +878,7 @@ const dbFirestore = initializeFirestore(app, {
             return;
         }
 
+        keepStorage();
         showToast(saveMessage(entries, previous, wasEditing));
         resetForm();
 
@@ -1200,7 +1213,10 @@ const dbFirestore = initializeFirestore(app, {
     // signal (it means "has a network", not "can reach Firestore"), so this
     // stays a quiet badge rather than anything that blocks saving.
     function initSyncStatus() {
-        paintSyncBadge = initSyncBadge({ getStatus: sync.status, onRetry: reconnect });
+        paintSyncBadge = initSyncBadge({
+            getStatus: () => ({ ...sync.status(), isChecking: !accountKnown && wasSignedIn(), isAccountCopy: store.hasAccount(), isOffline: !navigator.onLine }),
+            onRetry: reconnect,
+        });
         window.addEventListener('offline', () => sync.disconnected());
         window.addEventListener('online', reconnect);
         document.addEventListener('visibilitychange', () => {

@@ -106,18 +106,3 @@ export function newerRows(current, incoming) {
     }
     return [...picked.values()];
 }
-
-/** Adds vehicles that are missing here. The ones here keep their details. */
-export function addVehicles(current, incoming) {
-    // Vehicles are matched by id, never by name: two may share a name.
-    const idOf = (v) => String(v.id ?? v.name).trim().toLowerCase();
-    const saved = new Map(incoming.map(v => [idOf(v), v]));
-    const here = new Set(current.map(idOf));
-    // In vehicles from older versions, a starting reading of 0 means it was never filled in.
-    const lacksStart = (v) => v.initialOdometer == null || (v.initialOdometer === 0 && !v.condition);
-    return [
-        ...current.map(v => (lacksStart(v) && saved.get(idOf(v))?.initialOdometer
-            ? { ...v, initialOdometer: saved.get(idOf(v)).initialOdometer } : v)),
-        ...[...saved.values()].filter(v => !here.has(idOf(v))),
-    ];
-}

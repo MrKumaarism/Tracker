@@ -31,7 +31,7 @@ test('every script, style and import the pages use is in the set', () => {
     const files = new Set(listed(source).map(({ file }) => file));
     const need = (file, pattern) => [...fs.readFileSync(`${__dirname}/${file}`, 'utf8').matchAll(pattern)].map(m => `./${m[1]}`);
     const used = [
-        ...['index.html', 'inventory.html'].flatMap(f => need(f, /<(?:script|link)[^>]+(?:src|href)="(?:\.\/)?([^":]+\.(?:js|css|json|svg|png))"/g)),
+        ...['index.html', 'inventory.html', 'privacy.html', 'terms.html'].flatMap(f => need(f, /<(?:script|link)[^>]+(?:src|href)="(?:\.\/)?([^":]+\.(?:js|css|json|svg|png))"/g)),
         ...['app.js', 'inventory.js', 'cloud-list.js', 'sync-badge.js', 'sync-core.js', 'backup.js', 'fuel-cycles.js', 'vehicles.js', 'tracking-periods.js', 'vehicle-profile.js'].flatMap(f => need(f, /from ["']\.\/([^"']+)["']/g)),
     ];
     assert.ok(used.length > 10);

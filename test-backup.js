@@ -47,13 +47,10 @@ test('damaged rows are counted and left out; unsafe ids and markup are not let i
 });
 
 test('restoring adds what is missing and never undoes a newer edit', async () => {
-    const { newerRows, addVehicles } = await load();
+    const { newerRows } = await load();
     const current = [fill('same'), fill('edited', { updatedAt: 9, spent: 1 })];
     const picked = newerRows(current, [fill('same'), fill('edited'), fill('missing'), fill('older', { updatedAt: 1 }), fill('older', { updatedAt: 2 })]);
     assert.deepStrictEqual(picked.map(r => [r.id, r.updatedAt]), [['missing', 1], ['older', 2]]);
-
-    const merged = addVehicles([{ ...car, initialOdometer: 7 }], [car, { ...car, id: 'B', name: 'B' }]);
-    assert.deepStrictEqual(merged.map(v => [v.name, v.initialOdometer]), [['Car', 7], ['B', 100]]);
 });
 
 test('a backup goes back only to the account it came from', async () => {

@@ -11,6 +11,7 @@
    ═══════════════════════════════════════════════════════ */
 
 import { readLog, vehicleKey, byTime } from './fuel-cycles.js';
+import { baselineOf } from './tracking-periods.js';
 
 export const VEHICLE_TYPES = { Car: '🚗', Bike: '🏍️', Scooty: '🛵', Other: '🚙' };
 export const iconFor = (type) => VEHICLE_TYPES[type] || VEHICLE_TYPES.Car;
@@ -29,11 +30,30 @@ const unique = (list) => [...new Set(list.filter(Boolean))];
 /** Same vehicle in two lists, e.g. here and in a backup. */
 export const isSameVehicle = (a, b) => lower(a.id ?? a.name) === lower(b.id ?? b.name);
 
+const isText = (v) => typeof v === 'string';
+const isNumber = (v) => typeof v === 'number' && Number.isFinite(v);
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isTextList = (v) => Array.isArray(v) && v.every(isText);
+const FIELD_CHECKS = {
+    recordName: isText, type: isText, legacyType: isText, emoji: isText, condition: isText, purchaseDate: isText, trackingStart: isText,
+    // "Not sure" answers for one fill. As the usual way it would leave every distance unknown.
+    distanceMode: (v) => v === 'trip' || v === 'odometer',
+    primaryFuel: isText, additionalFuel: isText, fuelTypes: isTextList, additionalFuels: isTextList,
+    periods: (v) => Array.isArray(v) && v.every(isObject), cities: isObject, prices: isObject, changedAt: isObject,
+    initialOdometer: isNumber, legacyOdometer: isNumber, updatedAt: isNumber, restoredAt: isNumber,
+};
+
+/** Files and the account's copy are input too: a damaged field must not stop the app. Unknown fields stay. */
+function withoutDamage(vehicle) {
+    return Object.fromEntries(Object.entries(vehicle)
+        .filter(([field, value]) => value === null || !FIELD_CHECKS[field] || FIELD_CHECKS[field](value)));
+}
+
 /** Vehicles as saved, completed the way older versions completed them. */
 export function readSaved(list) {
     if (!Array.isArray(list)) return [];
     return list.filter(v => v && typeof v.name === 'string').map((saved) => {
-        const v = { ...saved, id: String(saved.id ?? saved.name) };
+        const v = { ...withoutDamage(saved), id: String(saved.id ?? saved.name) };
         const isOldScooty = !v.recordName && v.legacyOdometer === undefined && lower(v.name) === 'scooty';
         return isOldScooty && !v.initialOdometer ? { ...v, initialOdometer: OLD_SCOOTY_START } : v;
     });
@@ -95,10 +115,10 @@ function freeName(name, vehicles, rows) {
     return `${name} (${n})`;
 }
 
-function settingsFrom({ name, type, condition, initialOdometer, primaryFuel, additionalFuels = [], distanceMode, purchaseDate = null, cities = {}, prices = {} }) {
+function settingsFrom({ name, type, condition, initialOdometer, primaryFuel, additionalFuels = [], distanceMode, purchaseDate = null, trackingStart = null, cities = {}, prices = {} }) {
     const extras = unique(additionalFuels).filter(f => f !== primaryFuel);
     return {
-        name, type, emoji: iconFor(type), condition, initialOdometer, purchaseDate,
+        name, type, emoji: iconFor(type), condition, purchaseDate, trackingStart, initialOdometer,
         // `additionalFuel` is what the previous version reads; it knows one.
         primaryFuel, additionalFuels: extras, additionalFuel: extras[0] || null, distanceMode,
         cities, prices,
@@ -264,6 +284,62 @@ export function mergeVehicles(ours, theirs) {
     }
     const of = (state) => [...merged.values()].filter(r => r.state === state).map(r => r.v);
     return { list: of('list'), archived: of('archived'), deleted: of('deleted') };
+}
+
+/** `ours` with every setting that was changed later in `theirs`. Without a date there, ours stays. */
+function withNewerSettings(ours, theirs) {
+    const [mine, others] = [stampsOf(ours), theirs.changedAt || {}];
+    const newer = Object.keys(others).filter(name => others[name] > (mine[name] || 0));
+    const start = baselineOf(ours) === null && !newer.includes('initialOdometer') && theirs.initialOdometer;
+    if (!newer.length) return start ? { ...ours, initialOdometer: start } : ours;
+    const settings = settingsOf(theirs);
+    const next = { ...ours, ...(start && { initialOdometer: start }) };
+    for (const name of newer) {
+        const [field, fuel] = name.split('.');
+        if (fuel) next[field] = Object.fromEntries(Object.entries({ ...next[field], [fuel]: theirs[field]?.[fuel] }).filter(([, v]) => v !== undefined));
+        else if (name !== 'state') for (const f of GROUPS[name] || [name]) next[f] = settings.get(name)?.[f];
+    }
+    return {
+        ...next,
+        updatedAt: Math.max(editedAt(ours), editedAt(theirs)),
+        changedAt: { ...mine, ...Object.fromEntries(newer.map(name => [name, others[name]])) },
+    };
+}
+
+/**
+ * Vehicles after restoring a backup. Missing ones come back, also when they
+ * were deleted since: restoring is a choice made now. For the others, a setting
+ * is only taken from the file when it was changed later there.
+ */
+export function restoreVehicles(ours, file, restoredAt) {
+    const list = [...ours.list];
+    const archived = [...ours.archived];
+    const place = (vehicle, isArchived) => {
+        const isHere = (v) => idKey(v) === idKey(vehicle);
+        const from = list.some(isHere) ? list : archived;
+        const at = from.findIndex(isHere);
+        const target = isArchived ? archived : list;
+        if (at < 0) { target.push({ ...vehicle, restoredAt }); return; }
+        const isMoved = target !== from && (vehicle.changedAt?.state || 0) > (stampsOf(from[at]).state || 0);
+        const next = withNewerSettings(from[at], vehicle);
+        if (isMoved) { from.splice(at, 1); target.push(next); } else from[at] = next;
+    };
+    file.list.forEach(v => place(v, false));
+    file.archived.forEach(v => place(v, true));
+    const isBack = (gone) => [...list, ...archived].some(v => idKey(v) === idKey(gone));
+    return { list, archived, deleted: ours.deleted.filter(gone => !isBack(gone)) };
+}
+
+/**
+ * The app's fuel cities: the account's copy with the choices made here and not
+ * uploaded yet. `edits`: { fuel: { from, at } }, where `from` is the city it
+ * was changed from. If the account no longer has that one, somebody changed
+ * the same fuel elsewhere and the later choice wins.
+ */
+export function mergeCities(here, edits, { fuelCities, updatedAt }) {
+    const isBeaten = (fuel) => fuelCities[fuel] && fuelCities[fuel] !== edits[fuel].from && updatedAt > edits[fuel].at;
+    const kept = Object.fromEntries(Object.entries(edits).filter(([fuel]) => !isBeaten(fuel)));
+    return { cities: { ...here, ...fuelCities, ...Object.fromEntries(Object.keys(kept).map(fuel => [fuel, here[fuel]])) }, edits: kept };
 }
 
 /** Same content, whatever order the fields or vehicles are in. */

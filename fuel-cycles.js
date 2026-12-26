@@ -17,7 +17,7 @@
      - A cycle never runs from one tracking period into the next.
    ═══════════════════════════════════════════════════════ */
 
-import { resolvePeriods, currentPeriod, FIRST_PERIOD } from './tracking-periods.js';
+import { resolvePeriods, currentPeriod, baselineOf, FIRST_PERIOD } from './tracking-periods.js';
 
 const FUEL_UNITS = { Petrol: 'L', CNG: 'kg', Diesel: 'L', LPG: 'L' };
 export const FUELS = Object.keys(FUEL_UNITS);
@@ -284,7 +284,7 @@ export function previewFill(rows, draft, vehicles) {
     if (log?.role === 'primary' && log.reading !== null) {
         const next = nextId && readingOf(byId.get(nextId), oldStart(byId.get(nextId).vehicleType, vehicles));
         const vehicle = vehicles.find(v => v.id === log.vehicleId);
-        const start = vehicle?.periods?.find(p => p.id === draft.period)?.baseline ?? vehicle?.initialOdometer;
+        const start = baselineOf(vehicle, draft.period);
         if (log.mode === 'odometer') {
             if (before !== undefined && log.reading < before) warnings.push('lower');
             else if (isNumber(start) && log.reading < start) warnings.push('below-start');

@@ -94,3 +94,54 @@ test('the reading a new period starts from is what new readings are checked agai
     assert.deepStrictEqual(previewFill([], fill('2027-01-02', 'odometer', 60, { period }), [now]).warnings, []);
     assert.deepStrictEqual(previewFill([], fill('2027-01-02', 'odometer', 40, { period }), [now]).warnings, ['below-start']);
 });
+
+test('an unknown starting odometer is not zero, and each period has its own', async () => {
+    const { baselineOf, startFresh } = await load();
+    assert.strictEqual(baselineOf({ ...van, initialOdometer: 0 }), 0, 'typed for a new vehicle');
+    assert.strictEqual(baselineOf({ ...van, initialOdometer: null }), null);
+    assert.strictEqual(baselineOf(oldVan), null, 'older versions stored 0 when nothing was entered');
+    assert.strictEqual(baselineOf({ ...oldVan, changedAt: { initialOdometer: 5 } }), 0, 'unless somebody chose 0 since');
+    const later = startFresh({ ...van, initialOdometer: 900 }, fresh('2027-01-01'), 'a1');
+    assert.strictEqual(baselineOf(later, '2027-01-01~a1'), null, 'never borrowed from an earlier period');
+    assert.strictEqual(baselineOf(later), 900);
+});
+
+test('where tracking starts can be corrected for the current period only', async () => {
+    const { withTrackingStart, trackingStart, startFresh } = await load();
+    const first = withTrackingStart(van, [], { start: '2026-09-01', baseline: 12000 });
+    assert.deepStrictEqual([first.trackingStart, first.initialOdometer], ['2026-09-01', 12000]);
+    assert.deepStrictEqual(trackingStart(first, []), { start: '2026-09-01', baseline: 12000, isFixed: false });
+    const later = startFresh(first, fresh('2027-01-01', { baseline: 13000 }), 'a1');
+    const fixed = withTrackingStart(later, [], { start: '2020-01-01', baseline: 13500 });
+    assert.deepStrictEqual([fixed.initialOdometer, fixed.trackingStart], [12000, '2026-09-01'], 'the earlier period stays');
+    assert.deepStrictEqual(trackingStart(fixed, []), { start: '2027-01-01', baseline: 13500, isFixed: true });
+});
+
+test('distance driven since tracking began comes from typed odometer readings only', async () => {
+    const { linkFills, periodSummaries } = await load();
+    const fill = await maker(van);
+    const total = (baseline, rows) => {
+        const vehicle = { ...van, initialOdometer: baseline };
+        const { entries, periodOf } = linkFills(rows, [vehicle]);
+        const [now] = periodSummaries(vehicle, entries, periodOf);
+        return [now.driven, now.km, now.cost?.perKm ?? null];
+    };
+    const rows = [fill('2026-10-01', 'odometer', 1300), fill('2026-10-10', 'odometer', 1500)];
+    assert.deepStrictEqual(total(1000, rows), [500, 200, 2.5], 'the 300 km before the first fill get no fuel or cost');
+    assert.strictEqual(total(1000, rows.slice(0, 1))[0], 300);
+    assert.strictEqual(total(null, rows)[0], null, 'nothing is made up without a start');
+    assert.strictEqual(total(2000, rows)[0], null, 'nor when the start does not fit');
+    assert.strictEqual(total(1000, [...rows, fill('2026-10-20', 'odometer', 40)])[0], null, 'nor when the meter was replaced');
+    assert.strictEqual(total(1000, [fill('2026-10-01', 'trip', null), fill('2026-10-10', 'trip', 200)])[0], null, 'trip readings are not an odometer');
+});
+
+test('a tracking start never moves fills or their results', async () => {
+    const { linkFills, withTrackingStart, periodFor, periodSummaries } = await load();
+    const fill = await maker(van);
+    const rows = [fill('2026-10-01', 'odometer', 1300), fill('2026-10-10', 'odometer', 1500)];
+    const set = withTrackingStart(van, rows, { start: '2026-09-15', baseline: 1000 });
+    assert.deepStrictEqual(linkFills(rows, [set]).entries, linkFills(rows, [van]).entries);
+    assert.ok(!periodFor(set, rows, '2026-10-20'), 'fills of the first period still carry no period');
+    assert.strictEqual(periodSummaries(set, rows, new Map())[0].start, '2026-09-15');
+    assert.strictEqual(periodSummaries({ ...set, trackingStart: '2026-12-01' }, rows, new Map())[0].start, '2026-10-01', 'never later than a fill in it');
+});

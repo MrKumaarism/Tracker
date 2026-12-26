@@ -11,8 +11,10 @@
         a phone that was offline cannot overwrite a newer edit.
      4. "Missing from the cloud" means deleted only if the server once had it
         and the server itself (not the offline cache) says it is gone.
-     5. Rows belong to one account. Another account signing in on this device
-        never sees or uploads them.
+     5. Rows belong to one account, or to nobody but this device. Another
+        account signing in never sees or uploads them, rows made without an
+        account are only added to one after asking, and logging out puts the
+        account's rows aside until it signs in again.
      6. A deletion leaves a marker (id + time) in the cloud. A row an old app
         puts back afterwards is removed again, unless it was restored later:
         restoring stamps the row with `restoredAt` and lifts the marker.
@@ -34,7 +36,11 @@ export function nextStamp(previous) {
 const isDeleted = (row, marks) => marks.has(row.id) && marks.get(row.id) >= (row.restoredAt || 0);
 const NO_MARKS = new Map();
 
-export function createStore({ storage, key, extraKeys = [], derive = (rows) => rows }) {
+/**
+ * `hasExtras`: is there something worth asking about in the extra keys?
+ * `joinExtras(theirs)`: add extras made without an account to the account's.
+ */
+export function createStore({ storage, key, extraKeys = [], derive = (rows) => rows, hasExtras = () => false, joinExtras = () => {} }) {
     const metaKey = `${key}__sync`;
     const movedKeys = [key, ...extraKeys];
 
@@ -239,6 +245,7 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
         // finishSwap() on the next start, so rows never pair with the wrong owner.
         put(metaKey, { moving: { tag, owner } });
         finishSwap();
+        return slot;
     }
 
     function finishSwap() {
@@ -265,9 +272,56 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
         setOwner(rows().length ? parse(UPGRADE_OWNER_KEY) : null);
     }
 
-    /** Signed out: if unclaimed rows were set aside on this device, show them again. */
-    function signedOut() {
-        if (storage.getItem(stashKey(metaKey, 'device')) !== null) swapTo('device', UNCLAIMED);
+    const isAccount = (owner) => Boolean(owner) && owner !== UNCLAIMED;
+    const isAside = (uid) => storage.getItem(stashKey(metaKey, uid)) !== null;
+    const dropAside = (slot) => [metaKey, ...movedKeys].forEach(k => storage.removeItem(stashKey(k, slot)));
+
+    /**
+     * `hide`: the person logged out, so the account's rows go out of sight and
+     * the ones made without an account show again. Without it the session ended
+     * by itself: nothing moves, and the account's copy stays usable.
+     */
+    function signedOut({ hide = false } = {}) {
+        if (hide && isAccount(meta().owner)) swapTo('device', isAside('device') ? UNCLAIMED : null);
+    }
+
+    // "Keep separate" is noted with the local rows themselves, per account. It
+    // only stops the question; adding them always takes an explicit choice.
+    const isKeptApart = (uid) => (meta().keptApartFrom || []).includes(uid);
+    function keepApart(uid) {
+        if (!isKeptApart(uid)) put(metaKey, { ...meta(), keptApartFrom: [...(meta().keptApartFrom || []), uid] });
+        swapTo(uid, uid);
+    }
+
+    /** What was made on this device without an account and is out of sight now, or null. */
+    function localAside() {
+        if (!isAside('device')) return null;
+        const at = (k) => parse(stashKey(k, 'device'));
+        return { rows: at(key) || [], extras: Object.fromEntries(extraKeys.map(k => [k, at(k)])), meta: at(metaKey) || {} };
+    }
+
+    /** Adds that to the account in use. */
+    function addLocal() {
+        const mine = localAside();
+        if (!mine || !isAccount(meta().owner)) return;
+        joinExtras(mine);
+        const theirs = new Map(rows().map(r => [r.id, r]));
+        commit({ set: mine.rows.filter(r => !((theirs.get(r.id)?.updatedAt || 0) >= (r.updatedAt || 1))) });
+        // Last: cut off before this, they are still here to be added again.
+        dropAside('device');
+    }
+
+    /** Nothing here that somebody made: bring in the account's own copy, if it was set aside. */
+    function openAccount(uid) {
+        dropAside(swapTo(uid, uid));
+    }
+
+    /** The person wants what is on this device in their account. */
+    function joinTo(uid) {
+        put(metaKey, { ...meta(), keptApartFrom: undefined });
+        if (!isAside(uid)) { setOwner(uid); return; }
+        swapTo(uid, uid);
+        addLocal();
     }
 
     finishSwap();
@@ -275,6 +329,9 @@ export function createStore({ storage, key, extraKeys = [], derive = (rows) => r
 
     return {
         rows, commit, refresh, settle, applySnapshot, applyMarks, recovered, resolveOwner, signedOut, setOwner,
+        openAccount, joinTo, isAside, isKeptApart, keepApart, localAside, addLocal,
+        hasContent: () => rows().length > 0 || hasExtras(),
+        hasAccount: () => isAccount(meta().owner),
         owner: () => meta().owner,
         pending: () => meta().pending,
         switchTo: (uid) => swapTo(uid, uid),
@@ -310,9 +367,10 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         stop();
         uid = nextUid;
         const owner = store.owner();
-        if (owner === null || owner === undefined) store.setOwner(uid);
-        else if (store.unclaimed()) undecided = true;
-        else if (owner !== uid) store.switchTo(uid);
+        if (store.hasAccount()) { if (owner !== uid) store.switchTo(uid); }
+        else if (store.hasContent() && store.isKeptApart(uid)) store.switchTo(uid);
+        else if (store.hasContent()) undecided = true;
+        else store.openAccount(uid);
         changed();
     }
 
@@ -327,8 +385,11 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         failed.clear();
     }
 
+    /** Another tab may have logged out or switched account a moment before this one hears of it. */
+    const isOurs = () => Boolean(uid) && (undecided ? !store.hasAccount() : store.owner() === uid);
+
     function snapshot(docs, { confirmed }) {
-        if (!uid) return;
+        if (!isOurs()) return;
         listenError = null;
         if (undecided) {
             if (confirmed) { lastDocs = docs; decide(); }
@@ -347,7 +408,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     }
 
     function markers(list, { confirmed }) {
-        if (!uid) return;
+        if (!isOurs()) return;
         // An offline copy may be older than deletions already confirmed in this session.
         marks = new Map([...(confirmed ? [] : marks), ...list.map(m => [m.id, m.deletedAt])]);
         if (confirmed) marksState = 'live';
@@ -374,7 +435,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     function decide() {
         const remote = new Set(lastDocs.map(d => d.row.id));
         const extra = store.rows().filter(r => !remote.has(r.id)).length;
-        if (!extra) return adopt(true, 0);
+        if (!extra && store.rows().length) return adopt(true, 0);
         if (asked || !askToAdopt) return;
         asked = true;
         const mine = session;
@@ -383,15 +444,23 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     }
 
     function adopt(yes, extra) {
-        if (yes) store.setOwner(uid);
-        else store.switchTo(uid);
+        try {
+            if (yes) store.joinTo(uid);
+            else store.keepApart(uid);
+        } catch (err) {
+            console.error('Could not open the account here:', err);
+            asked = false;
+            listenError = err;
+            changed();
+            return;
+        }
         undecided = false;
         onEvent({ type: 'owner', kept: yes, extra });
         snapshot(lastDocs, { confirmed: true });
     }
 
     function flush() {
-        if (!uid || !live || undecided || !marksReady()) return;
+        if (!isOurs() || !live || undecided || !marksReady()) return;
         const pending = store.pending();
         const byId = new Map(store.rows().map(r => [r.id, r]));
         for (const [id, change] of Object.entries(pending)) {
@@ -433,6 +502,14 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
         return rows;
     }
 
+    /** The person wants the records they kept separate in this account after all. */
+    function addLocal() {
+        if (!isOurs() || undecided) return;
+        store.addLocal();
+        flush();
+        changed();
+    }
+
     function retry() {
         if (undecided) {
             asked = false;
@@ -456,7 +533,7 @@ export function createSync({ store, write, remove, onEvent = () => {}, askToAdop
     }
 
     return {
-        start, stop, snapshot, markers, markersUnavailable, commit, retry, status,
+        start, stop, snapshot, markers, markersUnavailable, commit, addLocal, retry, status,
         disconnected() { live = false; if (marksState === 'live') marksState = null; changed(); },
         listenFailed(err) { live = false; listenError = err; changed(); },
         isLive: () => live && !undecided,

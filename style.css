@@ -206,6 +206,21 @@ h1, h2, h3, .font-display {
 .label { font-size: 14px; font-weight: 700; line-height: 1.4; color: rgb(var(--c-on-surface-variant)); }
 .hint { font-size: 14px; line-height: 1.45; color: rgb(var(--c-on-surface-variant)); }
 
+/* ─── Privacy, terms and the note at the foot of the homepage ─── */
+.about { margin-top: 32px; padding-top: 16px; border-top: 2px dashed rgb(var(--c-outline-variant)); font-size: 14px; line-height: 1.5; color: rgb(var(--c-on-surface-variant)); }
+.about p { max-width: 70ch; }
+.legal { display: flex; flex-direction: column; gap: 16px; max-width: 760px; margin: 0 auto; padding: 16px 16px 32px; }
+.legal-links { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.legal-links .link { min-height: var(--tap); }
+.prose { font-size: 16px; line-height: 1.6; overflow-wrap: anywhere; }
+.prose > * + * { margin-top: 12px; }
+.prose h2 { font-size: 24px; }
+.prose > h2 { margin-top: 28px; }
+.prose ul { margin-top: 8px; padding-left: 20px; list-style: disc; }
+.prose li + li { margin-top: 6px; }
+.prose li::marker { color: rgb(var(--c-primary)); }
+.prose a { font-weight: 700; color: rgb(var(--c-primary-text)); text-decoration: underline; text-underline-offset: 3px; }
+
 /* ─── Fields ─── */
 .field {
     width: 100%;

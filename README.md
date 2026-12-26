@@ -1,6 +1,6 @@
 # ⛽ Fuel Tracker — PWA
 
-A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) built with HTML, CSS, and vanilla JavaScript. Track your fuel consumption, mileage, and expenses for Petrol and CNG vehicles — all data stays on your device.
+A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) built with HTML, CSS, and vanilla JavaScript. Track your fuel consumption, mileage, and expenses for Petrol and CNG vehicles. Data stays on your device unless you sign in with Google to sync it.
 
 > **Live Demo**: Deploy this repo to GitHub Pages and use it from any device!
 

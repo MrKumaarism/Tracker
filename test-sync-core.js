@@ -247,7 +247,8 @@ test('a row with no edit time follows the cloud instead of guessing', async () =
 
 test('switching accounts never uploads or shows the first account\'s rows', async () => {
     const cloud = fakeCloud();
-    const a = await device(cloud, 'A', { vehicles: ['A car'] });
+    const a = await device(cloud, 'A');
+    a.storage.setItem('vehicles', JSON.stringify(['A car']));
     await a.pull();
     a.sync.commit({ set: [row('a1', 5)] });
     await settle();
@@ -281,19 +282,157 @@ test('a reply that lands after an account switch does not touch the new account'
     assert.deepStrictEqual(cloud.ids('B'), []);
 });
 
-test('first sign-in uploads rows made on this device while signed out', async () => {
+test('entries made without an account reach one only after the person says so', async () => {
+    for (const answer of [true, false]) {
+        const cloud = fakeCloud();
+        cloud.put('A', row('a1', 1));
+        const storage = fakeStorage();
+        const store = (await load()).createStore({ storage, key: KEY });
+        store.resolveOwner(null);
+        store.commit({ set: [row('guest', 5)] });
+        let reply = null;
+        const d = await device(cloud, 'A', {}, { storage, owner: null, ask: (n, r) => { reply = r; assert.equal(n, 1); } });
+        await d.pull();
+        assert.deepStrictEqual([cloud.ids('A'), d.ids()], [['a1'], ['guest']], 'nothing moves before the answer');
+        reply(answer);
+        await d.pull();
+        assert.deepStrictEqual(cloud.ids('A'), answer ? ['a1', 'guest'] : ['a1']);
+        assert.deepStrictEqual(d.ids(), answer ? ['a1', 'guest'] : ['a1']);
+    }
+});
+
+test('vehicles made without an account also wait for the answer', async () => {
+    const { createStore, createSync } = await load();
+    const storage = fakeStorage({ vehicles: ['mine'] });
+    const store = createStore({ storage, key: KEY, extraKeys: ['vehicles'], hasExtras: () => storage.getItem('vehicles') !== null });
+    store.resolveOwner(null);
+    let asked = 0;
+    const sync = createSync({ store, write: async () => {}, remove: async () => {}, askToAdopt: (n, reply) => { asked++; reply(false); } });
+    sync.start('A');
+    sync.snapshot([], { confirmed: true });
+    assert.deepStrictEqual([asked, store.owner(), storage.getItem('vehicles')], [1, 'A', null]);
+});
+
+test('logging out puts the account aside, with its unsent changes, until it signs in again', async () => {
     const cloud = fakeCloud();
+    cloud.put('A', row('a1', 1));
+    const d = await device(cloud, 'A');
+    d.storage.setItem('vehicles', JSON.stringify(['private']));
+    await d.pull();
+    cloud.reject = 'unavailable';
+    d.sync.commit({ set: [row('unsent', 5)] });
+    await settle();
+    cloud.reject = null;
+    d.sync.stop();
+    d.store.signedOut({ hide: true });
+    assert.deepStrictEqual([d.ids(), d.store.owner(), d.storage.getItem('vehicles')], [[], null, null]);
+    assert.ok(d.store.isAside('A'));
+
+    // Someone without an account uses the device, then A returns and adds that entry.
+    d.store.commit({ set: [row('guest', 6)] });
+    const again = await device(cloud, 'A', {}, { storage: d.storage, owner: null, ask: (n, reply) => reply(true) });
+    assert.deepStrictEqual(again.ids(), ['guest']);
+    await again.pull();
+    assert.deepStrictEqual([cloud.ids('A'), again.ids()], [['a1', 'guest', 'unsent'], ['a1', 'guest', 'unsent']]);
+    assert.deepStrictEqual(again.storage.json('vehicles'), ['private']);
+    again.sync.stop();
+    again.store.signedOut({ hide: true });
+    assert.deepStrictEqual(again.ids(), [], 'the added entry is now the account\'s alone');
+});
+
+test('"Keep separate" is remembered for that account and these records, and never means Add', async () => {
     const { createStore } = await load();
+    const cloud = fakeCloud();
     const storage = fakeStorage();
     const store = createStore({ storage, key: KEY });
     store.resolveOwner(null);
     store.commit({ set: [row('guest', 5)] });
-    const d = await device(cloud, 'A', {}, { storage });
-    await d.pull();
-    assert.deepStrictEqual(cloud.ids('A'), ['guest']);
+    const asked = [];
+    const signIn = async (uid, answer) => {
+        const d = await device(cloud, uid, {}, { storage, owner: null, ask: (n, reply) => { asked.push(uid); reply(answer); } });
+        await d.pull();
+        d.sync.stop();
+        return d;
+    };
+    const first = await signIn('A', false);
+    first.store.signedOut({ hide: true });
+    assert.deepStrictEqual(first.ids(), ['guest']);
+    first.store.commit({ set: [row('guest-2', 6)] });
+
+    const again = await signIn('A', true);
+    assert.deepStrictEqual([asked, again.ids(), cloud.ids('A')], [['A'], [], []], 'not asked twice, nothing added');
+    again.store.signedOut({ hide: true });
+    const other = await signIn('B', false);
+    assert.deepStrictEqual([asked, cloud.ids('B')], [['A', 'B'], []], 'another account is asked');
+    assert.deepStrictEqual(other.store.localAside().rows.map(r => r.id).sort(), ['guest', 'guest-2']);
 });
 
-test('signing out keeps the rows on the device, still owned by that account', async () => {
+test('records kept separate can be added later, once', async () => {
+    const cloud = fakeCloud();
+    cloud.put('A', row('a1', 1));
+    const storage = fakeStorage();
+    const store = (await load()).createStore({ storage, key: KEY });
+    store.resolveOwner(null);
+    store.commit({ set: [row('guest', 5)] });
+    const d = await device(cloud, 'A', {}, { storage, owner: null, ask: (n, reply) => reply(false) });
+    await d.pull();
+    assert.deepStrictEqual(cloud.ids('A'), ['a1']);
+    d.sync.addLocal();
+    await settle();
+    assert.deepStrictEqual([cloud.ids('A'), d.ids(), d.store.localAside()], [['a1', 'guest'], ['a1', 'guest'], null]);
+});
+
+test('a session that ends by itself never swaps the account for the local records', async () => {
+    const cloud = fakeCloud();
+    cloud.put('A', row('a1', 1));
+    const storage = fakeStorage();
+    const store = (await load()).createStore({ storage, key: KEY });
+    store.resolveOwner(null);
+    store.commit({ set: [row('guest', 5)] });
+    const d = await device(cloud, 'A', {}, { storage, owner: null, ask: (n, reply) => reply(false) });
+    await d.pull();
+    d.sync.stop();
+    d.store.signedOut();
+    assert.deepStrictEqual([d.ids(), d.store.owner()], [['a1'], 'A']);
+    d.store.signedOut({ hide: true });
+    assert.deepStrictEqual(d.ids(), ['guest']);
+});
+
+test('each storage state has its own words', async () => {
+    const { describeSync } = await import('./sync-badge.js');
+    const say = (state, extra) => describeSync({ state, waiting: 0, ...extra });
+    const texts = [say('local'), say('local', { isChecking: true }), say('local', { isAccountCopy: true }), say('undecided'),
+        say('connecting'), say('synced'), say('failed'), say('pending', { waiting: 2 }), say('connecting', { isOffline: true }), say('pending', { waiting: 2, isOffline: true })];
+    assert.ok(texts.every(Boolean));
+    assert.strictEqual(new Set(texts).size, texts.length - 1, 'only checking and connecting read the same');
+    assert.strictEqual(say('local', { isOffline: true }), say('local'), 'without an account, offline changes nothing');
+});
+
+test('an empty device brings back what was put aside for the account', async () => {
+    const cloud = fakeCloud();
+    const d = await device(cloud, 'A');
+    cloud.reject = 'unavailable';
+    d.sync.commit({ set: [row('unsent', 5)] });
+    cloud.reject = null;
+    d.sync.stop();
+    d.store.signedOut({ hide: true });
+    const again = await device(cloud, 'A', {}, { storage: d.storage, owner: null });
+    await again.pull();
+    assert.deepStrictEqual(cloud.ids('A'), ['unsent']);
+});
+
+test('a tab still signed in cannot send or store anything after another tab logged out', async () => {
+    const cloud = fakeCloud();
+    cloud.put('A', row('a1', 1));
+    const d = await device(cloud, 'A');
+    await d.pull();
+    d.store.signedOut({ hide: true });
+    d.store.commit({ set: [row('guest', 5)] });
+    await d.pull();
+    assert.deepStrictEqual([cloud.ids('A'), d.ids()], [['a1'], ['guest']]);
+});
+
+test('a session that ends by itself keeps the rows on the device, still owned by that account', async () => {
     const cloud = fakeCloud();
     cloud.put('A', row('x', 1));
     const d = await device(cloud, 'A');
@@ -334,8 +473,8 @@ test('upgrade while signed out: ownership is unclear, so nothing uploads until a
         assert.deepStrictEqual(d.ids(), answer ? ['b1', 'mystery'] : ['b1']);
         if (!answer) {
             d.sync.stop();
-            d.store.signedOut();
-            assert.deepStrictEqual(d.ids(), ['mystery'], 'signing out brings the unclaimed rows back');
+            d.store.signedOut({ hide: true });
+            assert.deepStrictEqual(d.ids(), ['mystery'], 'logging out brings the unclaimed rows back');
         }
     }
 });

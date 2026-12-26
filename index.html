@@ -95,8 +95,9 @@
             <!-- ═══════ PAGE: DASHBOARD ═══════ -->
             <section id="page-dashboard" class="page-section flex flex-col w-full gap-xl">
                 <!-- Page Header -->
-                <div class="flex items-center justify-between">
+                <div class="flex flex-col gap-xs">
                     <h1 class="page-title">Dashboard</h1>
+                    <p class="hint">Storage: <span data-storage-state></span></p>
                 </div>
 
                 <!-- First visit: no vehicles and no entries yet -->
@@ -355,16 +356,21 @@
                     </div>
                 </div>
 
+                <button type="button" id="exportFilteredBtn" class="hidden btn btn-ghost w-fit">
+                    <span class="icon text-[18px]" data-icon="table_chart" aria-hidden="true"></span>
+                    <span id="exportFilteredText"></span>
+                </button>
+
                 <!-- History Content -->
                 <div class="py-lg min-h-[400px] relative flex flex-col" id="history-container">
                     <!-- Empty state -->
                     <div class="flex-1 flex flex-col items-center justify-center py-xl gap-lg max-w-lg mx-auto text-center" id="history-empty-state">
                         <span class="badge" aria-hidden="true"><span class="icon" data-icon="local_gas_station"></span></span>
-                        <h3 class="text-2xl font-semibold text-on-surface">No Refuels Logged Yet</h3>
-                        <p class="text-base text-on-surface-variant">Your history is currently empty. Start tracking your fuel stops to see efficiency metrics here.</p>
+                        <h3 class="text-2xl font-semibold text-on-surface" id="historyEmptyTitle">No Refuels Logged Yet</h3>
+                        <p class="text-base text-on-surface-variant" id="historyEmptyText">Your history is currently empty. Start tracking your fuel stops to see efficiency metrics here.</p>
                         <button type="button" id="emptyAddBtn" class="btn btn-primary">
-                            <span class="icon" data-icon="add_circle" aria-hidden="true"></span>
-                            Add First Entry
+                            <span class="icon" id="emptyAddIcon" data-icon="add_circle" aria-hidden="true"></span>
+                            <span id="emptyAddText">Add First Entry</span>
                         </button>
                     </div>
                     <!-- Card Grid -->
@@ -388,16 +394,19 @@
                             </div>
                             <h2 class="text-xl">Export Data</h2>
                         </div>
-                        <p class="text-sm text-on-surface-variant">A backup has your fuel entries, vehicles, fuel cities and items, and can be restored here. CSV has fuel entries only, for spreadsheets.</p>
-                        <div class="flex flex-col sm:flex-row gap-sm">
-                            <button id="exportJsonBtn" class="btn btn-primary flex-1">
-                                <span class="icon text-[18px]" data-icon="data_object" aria-hidden="true"></span>
-                                Full Backup
-                            </button>
-                            <button id="exportCsvBtn" class="btn btn-quiet flex-1">
-                                <span class="icon text-[18px]" data-icon="table_chart" aria-hidden="true"></span>
-                                Export CSV
-                            </button>
+                        <div class="flex flex-col gap-sm">
+                        <button type="button" id="exportJsonBtn" class="row cursor-pointer">
+                            <span class="icon text-[22px] shrink-0" data-icon="data_object" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Full Backup</span><span class="hint">Everything: fuel entries, vehicles, settings, fuel cities and items. This is the file to restore from. Filters do not affect it.</span></span>
+                        </button>
+                        <button type="button" id="exportCsvBtn" class="row cursor-pointer">
+                            <span class="icon text-[22px] shrink-0" data-icon="table_chart" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Export All Fuel Records (CSV)</span><span class="hint">Every fuel entry, for spreadsheets.</span></span>
+                        </button>
+                        <button type="button" id="openFiltersBtn" class="row cursor-pointer">
+                            <span class="icon text-[22px] shrink-0" data-icon="table_chart" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Export Filtered Records (CSV)</span><span class="hint">Opens History. Choose a filter or search there, then export what it shows.</span></span>
+                        </button>
                         </div>
                     </div>
 
@@ -410,9 +419,9 @@
                             <h2 class="text-xl">Import Data</h2>
                         </div>
                         <p class="text-sm text-on-surface-variant">Restore a backup or an older JSON export. It adds what is missing and never deletes what you have.</p>
-                        <label class="btn btn-secondary" for="importFile">
-                            <span class="icon text-[18px]" data-icon="upload_file" aria-hidden="true"></span>
-                            Restore Backup
+                        <label for="importFile" class="row cursor-pointer">
+                            <span class="icon text-[22px] shrink-0" data-icon="upload_file" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Import / Restore Backup</span><span class="hint">Choose a Full Backup file (.json). A CSV cannot be restored.</span></span>
                             <input type="file" id="importFile" accept=".json" hidden>
                         </label>
                     </div>
@@ -485,6 +494,14 @@
                             </div>
                         </div>
                         <p class="text-xs text-on-surface-variant" id="data-privacy-note"></p>
+                        <button type="button" id="addLocalBtn" class="hidden row">
+                            <span class="icon text-[22px] shrink-0" data-icon="add_circle" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Add Records Kept on This Device</span><span class="hint" id="addLocalText"></span></span>
+                        </button>
+                        <button type="button" id="hideAccountBtn" class="hidden row">
+                            <span class="icon text-[22px] shrink-0" data-icon="logout" aria-hidden="true"></span>
+                            <span class="flex flex-col"><span class="text-sm font-bold">Hide This Account Here</span><span class="hint">Its records stay stored and show again when you sign in.</span></span>
+                        </button>
                     </div>
 
                     <div class="card card-danger flex flex-col gap-md">
@@ -532,6 +549,15 @@
                     <div class="flex flex-col gap-sm" id="profileDanger"></div>
                 </div>
             </section>
+
+            <!-- Google's sign-in review needs this on the homepage, readable without signing in -->
+            <footer class="about">
+                <p>Fuel Tracker logs your fuel fill-ups, mileage and running costs, and the prices of things you buy. It works without an account. If you sign in with Google, your basic profile is used to recognise you and sync your records between your devices.</p>
+                <div class="legal-links">
+                    <a href="privacy.html" class="link">Privacy Policy</a>
+                    <a href="terms.html" class="link">Terms of Service</a>
+                </div>
+            </footer>
 
         </main>
 
@@ -612,7 +638,7 @@
                     <input class="field" id="newVehicleName" type="text" maxlength="40" placeholder="e.g. Activa, Office car">
                 </div>
                 <fieldset class="flex flex-col gap-xs">
-                    <legend class="label mb-xs">Condition</legend>
+                    <legend class="label mb-xs">Purchased As (optional)</legend>
                     <div class="flex gap-xs">
                         <label class="flex-1 cursor-pointer">
                                             <input type="radio" name="newVehicleCondition" value="new" class="peer sr-only">
@@ -622,17 +648,27 @@
                                             <input type="radio" name="newVehicleCondition" value="used" class="peer sr-only">
                                             <div class="choice">Second-hand</div>
                                         </label>
+                        <label class="flex-1 cursor-pointer">
+                                            <input type="radio" name="newVehicleCondition" value="" checked class="peer sr-only">
+                                            <div class="choice">Unspecified</div>
+                                        </label>
                     </div>
-                    <p class="hint">Also choose second-hand for a vehicle you have been driving for a while.</p>
+                    <p class="hint">How you bought it. It does not change any calculation.</p>
                 </fieldset>
-                <div class="flex flex-col gap-xs">
-                    <label class="label" for="newVehicleOdometer">Starting Odometer (km)</label>
-                    <input class="field" id="newVehicleOdometer" type="number" inputmode="decimal" min="0" step="any" placeholder="Not known">
-                    <p class="hint" id="newVehicleOdometerHint"></p>
-                </div>
                 <div class="hidden flex flex-col gap-xs" data-profile-only>
                     <label class="label" for="newPurchaseDate">Purchase Date (optional)</label>
                     <input class="field" id="newPurchaseDate" type="date">
+                </div>
+                <h3 class="hidden text-xl pt-sm" data-profile-only>Where tracking starts</h3>
+                <div class="flex flex-col gap-xs">
+                    <label class="label" for="newVehicleOdometer">Odometer at Start (km, optional)</label>
+                    <input class="field" id="newVehicleOdometer" type="number" inputmode="decimal" min="0" step="any" placeholder="Not known">
+                    <p class="hint">What the odometer showed when you started tracking here. Leave it empty if you do not know: 0 means the vehicle had not been driven.</p>
+                </div>
+                <div class="flex flex-col gap-xs">
+                    <label class="label" for="newTrackingStart">Tracking Start Date (optional)</label>
+                    <input class="field" id="newTrackingStart" type="date">
+                    <p class="hint" id="newTrackingStartHint"></p>
                 </div>
                 <h3 class="hidden text-xl pt-sm" data-profile-only>Fuel</h3>
                 <fieldset class="flex flex-col gap-xs">

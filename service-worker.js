@@ -16,7 +16,7 @@
 
 // RELEASE is written by the script too. Every release gets its own cache, so
 // downloading one never touches the files the running app is using.
-const RELEASE = '826d5589';
+const RELEASE = '071e54d7';
 const CACHE_NAME = `fuel-tracker-v41-${RELEASE}`;
 const FIRST_COMPLETE_SET = 41;
 
@@ -26,21 +26,23 @@ const FIRST_COMPLETE_SET = 41;
 const NETWORK_TIMEOUT_MS = 4000;
 
 const SHELL = {
-    './index.html': 'a12019f5ce6adaaa',
-    './inventory.html': 'ac66f5467b751cca',
+    './index.html': '66158044618ac298',
+    './inventory.html': '8e9e6f9ae0d84ac2',
+    './privacy.html': '9d0714a1eea2728a',
+    './terms.html': 'ee87ce247be9758b',
     './reset.html': '1ed6bbbc8c2366b6',
     './utilities.css': 'd92b400fbb166da1',
-    './style.css': 'ac3ecbb16cd22051',
-    './app.js': 'cbd33f510932bb77',
-    './inventory.js': '6e9ff309a32b1716',
-    './sync-core.js': '83dca14e303a05d2',
-    './sync-badge.js': '110fd1663cfe8aac',
+    './style.css': 'dc017e875e8144fb',
+    './app.js': '414e71038730b093',
+    './inventory.js': '8fb6cdc1879712f4',
+    './sync-core.js': '7941faea3002da5f',
+    './sync-badge.js': '62d727bb278cbc93',
     './cloud-list.js': 'b2ef7e01283da9e2',
-    './backup.js': '02a3ded37998c37f',
-    './fuel-cycles.js': '6dca3260935d1c00',
-    './tracking-periods.js': '110564a8d905290d',
-    './vehicle-profile.js': '8cce71b25cf9fe2b',
-    './vehicles.js': 'caa480a6cc01df8f',
+    './backup.js': '99a096549aeb76fd',
+    './fuel-cycles.js': 'eb17d9d74419b8b5',
+    './tracking-periods.js': '1e449d18c6b86100',
+    './vehicle-profile.js': '6cc50e23c5ccc30d',
+    './vehicles.js': '9508be00f9f42770',
     './sw-register.js': 'f0fc7e20252a5133',
     './manifest.json': 'c7d1c7a71c5092e6',
     './icons/favicon.svg': 'c367ebc53e63f22b',

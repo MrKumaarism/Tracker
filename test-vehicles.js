@@ -198,3 +198,59 @@ test('three devices settle on the same vehicles in whatever order they sync', as
     }
     assert.deepStrictEqual(orders[0].archived[0].cities, {}, 'a cleared city stays cleared');
 });
+
+test('a backup restores settings changed later than here, and never older ones', async () => {
+    const { restoreVehicles } = await load();
+    const here = { id: 'v', name: 'Mine', type: 'Car', emoji: '🚗', prices: { CNG: 80 }, initialOdometer: 0, changedAt: { name: 50, type: 10 }, updatedAt: 50 };
+    const file = { ...here, name: 'Old name', type: 'Bike', emoji: '🏍️', prices: { CNG: 95 }, initialOdometer: 900, condition: 'used', changedAt: { name: 20, type: 30 }, updatedAt: 30 };
+    const restore = (ours, theirs) => restoreVehicles({ list: [], archived: [], deleted: [], ...ours }, { list: [], archived: [], ...theirs }, 99);
+
+    const [mixed] = restore({ list: [here] }, { list: [file] }).list;
+    assert.deepStrictEqual([mixed.name, mixed.type, mixed.emoji, mixed.prices.CNG], ['Mine', 'Bike', '🏍️', 80], 'undated settings here stay');
+    assert.strictEqual(mixed.initialOdometer, 900, 'a start that was never filled in is taken from the file');
+    assert.deepStrictEqual(mixed.changedAt, { name: 50, type: 30 });
+
+    const { changedAt, updatedAt, ...undated } = file;
+    assert.strictEqual(restore({ list: [here] }, { list: [undated] }).list[0].type, 'Car', 'an older file has no dates and changes nothing');
+
+    const away = restore({ archived: [here] }, { list: [file] });
+    assert.deepStrictEqual([away.list.length, away.archived.length], [0, 1], 'archived here stays archived');
+    const back = restore({ archived: [here] }, { list: [{ ...file, changedAt: { state: 60 } }] });
+    assert.deepStrictEqual([back.list.length, back.archived.length], [1, 0], 'unless it was taken back later');
+
+    const undone = restore({ deleted: [{ id: 'V', at: 70 }] }, { list: [file] });
+    assert.deepStrictEqual([undone.list[0].restoredAt, undone.deleted.length], [99, 0]);
+    const same = { list: [here], archived: [], deleted: [] };
+    assert.deepStrictEqual(restore(same, { list: [here] }), same);
+});
+
+test('damaged vehicle fields are dropped instead of stopping the app', async () => {
+    const { readSaved } = await load();
+    const [v] = readSaved([{ id: 'x', name: 'X', type: 5, fuelTypes: {}, additionalFuels: 'Petrol', periods: { a: 1 }, cities: [], prices: 4, primaryFuel: 'CNG', initialOdometer: '7', later: 'kept' }]);
+    assert.deepStrictEqual(v, { id: 'x', name: 'X', primaryFuel: 'CNG', later: 'kept' });
+});
+
+test('"Not sure" is an answer for one fill, never a vehicle\'s usual way of measuring', async () => {
+    const { readSaved } = await load();
+    assert.strictEqual(readSaved([{ id: 'x', name: 'X', distanceMode: 'unknown' }])[0].distanceMode, undefined);
+    assert.strictEqual(readSaved([{ id: 'x', name: 'X', distanceMode: 'trip' }])[0].distanceMode, 'trip');
+});
+
+test('cities chosen on two devices are both kept, the later one for the same fuel', async () => {
+    const { mergeCities } = await load();
+    const here = { Petrol: 'mumbai', CNG: 'delhi' };
+    const edits = { Petrol: { from: 'noida', at: 10 } };
+    const other = mergeCities(here, edits, { fuelCities: { Petrol: 'noida', CNG: 'pune' }, updatedAt: 20 });
+    assert.deepStrictEqual(other, { cities: { Petrol: 'mumbai', CNG: 'pune' }, edits });
+    const later = mergeCities(here, edits, { fuelCities: { Petrol: 'jaipur', CNG: 'pune' }, updatedAt: 20 });
+    assert.deepStrictEqual(later, { cities: { Petrol: 'jaipur', CNG: 'pune' }, edits: {} });
+    const earlier = mergeCities(here, edits, { fuelCities: { Petrol: 'jaipur' }, updatedAt: 5 });
+    assert.deepStrictEqual(earlier, { cities: { Petrol: 'mumbai', CNG: 'delhi' }, edits });
+});
+
+test('how a vehicle was purchased may stay unspecified, and says nothing about the odometer', async () => {
+    const { createVehicle, readSaved } = await load();
+    const made = createVehicle(input({ condition: undefined, initialOdometer: null, trackingStart: '2026-12-01' }), [], [], 'v1');
+    const [back] = readSaved(JSON.parse(JSON.stringify([made])));
+    assert.deepStrictEqual([back.condition, back.initialOdometer, back.trackingStart, back.purchaseDate], [undefined, null, '2026-12-01', null]);
+});
