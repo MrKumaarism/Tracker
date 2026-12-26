@@ -4,9 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="description" content="A personal price-history database. Log what you buy, see what it used to cost, and compare before you buy again.">
-    <meta name="theme-color" content="#FFFFF0">
+    <meta name="theme-color" content="#0B1220">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black">
     <title>Inventory — Product Price History</title>
     <link rel="manifest" href="manifest.json">
     <link rel="icon" type="image/svg+xml" href="icons/favicon.svg">
@@ -16,8 +16,8 @@
     <meta name="apple-mobile-web-app-title" content="Inventory">
 
     <!-- Loaded first so text never changes its font on screen. -->
-    <link rel="preload" href="vendor/nunito.woff2" as="font" type="font/woff2" crossorigin>
-    <link rel="preload" href="vendor/patrick-hand.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="vendor/barlow-500.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="vendor/barlow-condensed-700.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="vendor/fonts.css">
     <!-- utilities.css is generated: node scripts/build-css.js -->
     <link rel="stylesheet" href="utilities.css">
@@ -32,24 +32,24 @@
     <!-- ═══════ Desktop Sidebar ═══════ -->
     <aside id="sidebar" class="app-sidebar fixed left-0 top-0 h-full w-64 z-50 hidden lg:flex flex-col">
         <div class="p-lg flex items-center gap-md mb-xl">
-            <span class="icon text-primary" data-icon="shopping_basket" aria-hidden="true"></span>
+            <span class="icon" data-icon="shopping_basket" aria-hidden="true"></span>
             <span class="font-display text-2xl">Inventory</span>
         </div>
         <nav class="flex-1 px-md flex flex-col gap-xs" id="sidebarNav">
-            <a class="nav-link active" data-page="log">
+            <a class="nav-link" data-page="log">
                 <span class="icon" data-icon="add_shopping_cart" aria-hidden="true"></span>
-                <span>Log</span>
+                <span>Log items</span>
             </a>
-            <a class="nav-link" data-page="dashboard">
-                <span class="icon" data-icon="table_rows" aria-hidden="true"></span>
-                <span>Dashboard</span>
+            <a class="nav-link active" data-page="dashboard">
+                <span class="icon" data-icon="insights" aria-hidden="true"></span>
+                <span>Prices</span>
             </a>
-            <div class="mt-auto"></div>
             <!-- App switcher -->
             <a href="index.html" class="nav-link">
-                <span class="icon" data-icon="local_gas_station" aria-hidden="true"></span>
+                <span class="icon" data-icon="dashboard" aria-hidden="true"></span>
                 <span>Fuel Tracker</span>
             </a>
+            <div class="mt-auto"></div>
             <a id="sidebarLoginBtn" class="nav-link">
                 <span class="icon" id="sidebarLoginIcon" data-icon="login" aria-hidden="true"></span>
                 <span id="sidebarLoginText">Login</span>
@@ -64,17 +64,11 @@
         <header class="app-header fixed top-0 left-0 right-0 lg:left-64 h-16 z-40">
             <div class="h-16 w-full px-md lg:px-lg flex items-center justify-between">
                 <div class="flex items-center gap-sm lg:hidden min-w-0">
-                    <span class="icon text-primary" data-icon="shopping_basket" aria-hidden="true"></span>
+                    <span class="icon" data-icon="shopping_basket" aria-hidden="true"></span>
                     <span class="font-display text-xl truncate">Inventory</span>
                 </div>
                 <div class="flex-1"></div>
                 <div class="flex items-center gap-md shrink-0">
-                    <!-- App switcher -->
-                    <a href="index.html" class="header-btn" aria-label="Switch to Fuel Tracker">
-                        <span class="icon text-[18px]" data-icon="local_gas_station" aria-hidden="true"></span>
-                        <span class="hidden sm:inline">Fuel</span>
-                        <span class="icon text-[16px]" data-icon="swap_horiz" aria-hidden="true"></span>
-                    </a>
                     <!-- Account. Lives up here, not in the bottom nav, where a
                          thumb reaching for Data kept logging the user out. -->
                     <a id="mobileLoginBtn" class="header-btn lg:hidden" aria-label="Account">
@@ -89,33 +83,15 @@
         <main class="page flex-1 w-full is-loading">
 
             <!-- ═══════ PAGE: LOG ═══════ -->
-            <section id="page-log" class="page-section flex flex-col w-full gap-xl">
-
-                <header class="pb-sm flex flex-col md:flex-row md:items-end justify-between gap-lg">
-                    <div class="flex flex-col gap-xs">
-                        <h1 class="page-title">Quick Entry</h1>
-                        <p class="text-xs text-on-surface-variant">Logged the moment you save. No date to fill in.</p>
-                        <p class="hint">Storage: <span data-storage-state></span></p>
-                    </div>
-                    <div class="flex flex-wrap gap-lg">
-                        <div class="flex flex-col">
-                            <span class="label">Products</span>
-                            <span id="stat-products" class="text-2xl font-bold text-on-surface">0</span>
-                        </div>
-                        <div class="flex flex-col">
-                            <span class="label">Entries</span>
-                            <span id="stat-entries" class="text-2xl font-bold text-on-surface">0</span>
-                        </div>
-                        <div class="flex flex-col">
-                            <span class="label">Categories</span>
-                            <span id="stat-categories" class="text-2xl font-bold text-on-surface">0</span>
-                        </div>
-                    </div>
-                </header>
+            <section id="page-log" class="page-section hidden flex flex-col w-full gap-md">
 
                 <!-- ─── Entry form: shared store + one row per item ─── -->
                 <form id="invForm" class="card flex flex-col gap-md" autocomplete="off">
                     <input type="hidden" id="invEditId">
+                    <div class="flex flex-col gap-xs">
+                        <h1 class="page-title">Log items</h1>
+                        <p class="hint">Dated the moment you save.</p>
+                    </div>
 
                     <label class="flex flex-col gap-xs min-w-0">
                         <span class="label">Store <span class=" font-normal">(optional, applies to every item)</span></span>
@@ -132,7 +108,7 @@
                         Add item
                     </button>
 
-                    <div class="flex items-center justify-between gap-md pt-xs border-t border-dashed border-outline-variant">
+                    <div class="flex items-center justify-between gap-md pt-xs">
                         <span id="invItemCount" class="text-xs font-bold text-on-surface-variant"></span>
                         <div class="flex gap-sm">
                             <button type="button" id="invCancelEdit" class="hidden btn btn-quiet">Cancel</button>
@@ -188,15 +164,35 @@
             </section>
 
             <!-- ═══════ PAGE: DASHBOARD ═══════ -->
-            <section id="page-dashboard" class="page-section hidden flex flex-col w-full gap-lg">
+            <section id="page-dashboard" class="page-section flex flex-col w-full gap-lg">
+                <!-- The instrument cluster: which way prices moved, and where the data is -->
+                <div class="cluster">
+                    <div class="flex items-baseline justify-between gap-md">
+                        <h1 class="page-title">Prices</h1>
+                        <p class="hint"><span class="sr-only">Storage: </span><span data-storage-state></span></p>
+                    </div>
+                    <div class="cluster-body">
+                        <div class="cluster-dial" id="priceDial"></div>
+                        <div class="cluster-side"><dl class="readouts">
+                            <div><dt>products</dt><dd id="stat-products">0</dd></div>
+                            <div><dt>purchases</dt><dd id="stat-entries">0</dd></div>
+                            <div><dt>categories</dt><dd id="stat-categories">0</dd></div>
+                        </dl></div>
+                    </div>
+                </div>
 
-                <header class="pb-xs flex flex-col gap-xs">
-                    <h1 class="page-title">Dashboard</h1>
-                    <p class="text-xs text-on-surface-variant">Every purchase, with what it cost you last time.</p>
-                </header>
+                <section class="hidden flex flex-col gap-md" id="priceTakeaways" aria-labelledby="priceTakeawaysTitle">
+                    <h2 class="text-2xl" id="priceTakeawaysTitle">Worth knowing</h2>
+                    <div id="priceTakeawaysList"></div>
+                </section>
+
+                <!-- Latest price against the one before, same unit only -->
+                <section id="priceMovers" class="hidden card chart"></section>
+
+                <h2 class="text-2xl">Every purchase</h2>
 
                 <!-- Search + filters -->
-                <div class="sticky top-16 z-10 bg-surface/90 backdrop-blur-sm py-sm flex flex-col gap-sm">
+                <div class="sticky top-16 lg:top-0 z-10 bg-surface py-sm flex flex-col gap-sm">
                     <input id="invSearch" type="search" placeholder="Search any product, category, or store"
                            class="field">
                     <div id="invFilters" class="flex gap-xs overflow-x-auto pb-xs"></div>
@@ -215,7 +211,7 @@
                 </div>
 
                 <!-- Desktop table -->
-                <div class="hidden md:block overflow-x-auto">
+                <div class="hidden md:block card overflow-x-auto">
                     <table class="w-full border-collapse text-sm">
                         <thead>
                             <tr class="border-b-2 border-outline-variant">
@@ -232,7 +228,7 @@
                 </div>
 
                 <!-- Mobile cards -->
-                <div id="dashCards" class="md:hidden flex flex-col gap-sm"></div>
+                <div id="dashCards" class="md:hidden ledger"></div>
 
                 <p id="dashEmpty" class="text-xs text-on-surface-variant py-lg text-center">
                     Nothing logged yet. Add an item on the Log tab.
@@ -244,17 +240,17 @@
 
         <!-- ─── Mobile Bottom Nav ─── -->
         <nav class="app-bar lg:hidden fixed bottom-0 left-0 right-0 h-16 flex items-center px-xs z-50" id="bottomNav" aria-label="Main">
-            <a class="bottom-nav-link active" data-page="log">
-                <span class="nav-mark"><span class="icon" data-icon="add_shopping_cart" aria-hidden="true"></span></span>
-                <span>Log</span>
-            </a>
-            <a class="bottom-nav-link" data-page="dashboard">
-                <span class="nav-mark"><span class="icon" data-icon="table_rows" aria-hidden="true"></span></span>
-                <span>Data</span>
-            </a>
             <a href="index.html" class="bottom-nav-link">
-                <span class="nav-mark"><span class="icon" data-icon="local_gas_station" aria-hidden="true"></span></span>
+                <span class="nav-mark"><span class="icon" data-icon="dashboard" aria-hidden="true"></span></span>
                 <span>Fuel</span>
+            </a>
+            <a class="bottom-nav-link nav-log" data-page="log">
+                <span class="nav-mark"><span class="icon" data-icon="add_shopping_cart" aria-hidden="true"></span></span>
+                <span>Log items</span>
+            </a>
+            <a class="bottom-nav-link active" data-page="dashboard">
+                <span class="nav-mark"><span class="icon" data-icon="insights" aria-hidden="true"></span></span>
+                <span>Prices</span>
             </a>
         </nav>
     </div>

@@ -75,4 +75,10 @@ assert.strictEqual(withUnknown.spentUnmeasured, 450);
 assert.strictEqual(withUnknown.spentCompleted, 1200);
 assert.strictEqual(withUnknown.spentPending, 519);
 assert.strictEqual(withUnknown.groups.get('Car|CNG').qtyCompleted, 15);
+
+// A tank that looks wrong stays in the totals and leaves the averages
+const [, sepD] = buildMonthlySummary(entries, e => e.vehicleType, e => e.date !== '2026-09-20');
+assert.deepStrictEqual([sepD.spent, sepD.km, sepD.spentCompleted, sepD.doubtful], [1719, 300, 1200, 1]);
+assert.deepStrictEqual(sepD.rated, { km: 200, spent: 800, qty: 10 });
+assert.deepStrictEqual(sep.rated, { km: 300, spent: 1200, qty: 15 });
 });

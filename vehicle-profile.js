@@ -20,9 +20,9 @@ const figure = (label, value, tone = 'text-on-surface') => `<div class="flex fle
 function cycleRow(e, { esc, number, date }) {
     const unit = fuelUnit(e.fuelType);
     const result = {
-        completed: () => `<b class="text-success">${number(e.distanceDriven)} km</b>${e.costPerKm ? ` · ₹${e.costPerKm.toFixed(2)}/km` : ''}${e.mileage ? ` · ${e.mileage.toFixed(1)} km/${unit}` : ''}`,
+        completed: () => `<b>${number(e.distanceDriven)} km</b>${e.costPerKm ? ` · ₹${e.costPerKm.toFixed(2)}/km` : ''}${e.mileage ? ` · ${e.mileage.toFixed(1)} km/${unit}` : ''}`,
         unmeasured: () => 'Distance unknown',
-        pending: () => '<span class="text-tertiary">Still in the tank</span>',
+        pending: () => '<span class="text-tertiary">Waiting for the next fill</span>',
     }[e.status];
     return `<li class="flex items-baseline justify-between gap-md py-xs border-t border-outline-variant/40 text-xs text-on-surface-variant">
         <span class="whitespace-nowrap">${esc(date(e.date))}</span>
@@ -35,15 +35,16 @@ export function periodHtml(p, format) {
     const range = p.start ? `${esc(date(p.start))}${p.isCurrent ? ' to now' : p.end ? ` to ${esc(date(p.end))}` : ''}` : 'No fills yet';
     const facts = [MODE_NAMES[p.mode], p.baseline !== null && `Starting odometer ${number(p.baseline)} km`, `${p.count} ${p.count === 1 ? 'fill' : 'fills'}`].filter(Boolean);
     const fuels = p.fuels.map(f => `<li class="flex items-baseline justify-between gap-md text-sm"><span class="text-on-surface font-semibold">${esc(f.fuel)}</span>
-        <span class="text-on-surface-variant text-right">₹${number(f.spent)} · ${number(f.qty)} ${fuelUnit(f.fuel)}${f.mileage ? ` · <b class="text-success whitespace-nowrap">est. ${f.mileage.toFixed(1)} km/${fuelUnit(f.fuel)}</b>` : ''}</span></li>`).join('');
+        <span class="text-on-surface-variant text-right">₹${number(f.spent)} · ${number(f.qty)} ${fuelUnit(f.fuel)}${f.mileage ? ` · <b class="whitespace-nowrap">est. ${f.mileage.toFixed(1)} km/${fuelUnit(f.fuel)}</b>` : ''}</span></li>`).join('');
     const notes = [
+        p.doubtful > 0 && `${p.doubtful} ${p.doubtful === 1 ? 'tank looks' : 'tanks look'} wrong and ${p.doubtful === 1 ? 'is' : 'are'} left out of cost per km and mileage. Insights shows which.`,
         p.driven > 0 && `The odometer shows ${number(p.driven)} km since tracking began. Cost and km per unit use only the distance measured between fills.`,
         p.cost?.extraSpent > 0 && `With the additional fuel: about ₹${p.cost.combinedPerKm.toFixed(2)}/km (estimate).`,
-        p.activeSpent > 0 && `₹${number(p.activeSpent)} is still in the tank and not measured yet.`,
+        p.activeSpent > 0 && `₹${number(p.activeSpent)} is waiting for the next fill and not measured yet.`,
         p.unmeasuredSpent > 0 && `₹${number(p.unmeasuredSpent)} was driven over an unknown distance and is left out of ₹/km.`,
     ].filter(Boolean).map(n => `<p class="${HINT}">${n}</p>`).join('');
     const cycles = p.cycles.slice(0, CYCLES_SHOWN).map(e => cycleRow(e, format)).join('');
-    const more = p.cycles.length > CYCLES_SHOWN ? `<p class="${HINT} pt-xs">${p.cycles.length - CYCLES_SHOWN} older ones are in History.</p>` : '';
+    const more = p.cycles.length > CYCLES_SHOWN ? `<p class="${HINT} pt-xs">${p.cycles.length - CYCLES_SHOWN} older ones are in Insights.</p>` : '';
 
     return `<div class="panel flex flex-col gap-md">
         <div class="flex flex-col">
@@ -52,7 +53,7 @@ export function periodHtml(p, format) {
         </div>
         ${p.count ? `<div class="flex flex-wrap gap-x-xl gap-y-md">
             ${figure('Spent', `₹${number(p.spent)}`, 'text-money')}
-            ${figure('Measured', p.km > 0 ? `${number(p.km)} km` : '—', 'text-success')}
+            ${figure('Measured', p.km > 0 ? `${number(p.km)} km` : '—')}
             ${figure('Cost per km', p.cost ? `₹${p.cost.perKm.toFixed(2)}` : '—')}
         </div>
         <ul class="flex flex-col gap-xs">${fuels}</ul>${notes}` : ''}

@@ -16,7 +16,7 @@
 
 // RELEASE is written by the script too. Every release gets its own cache, so
 // downloading one never touches the files the running app is using.
-const RELEASE = '071e54d7';
+const RELEASE = '12a3f879';
 const CACHE_NAME = `fuel-tracker-v41-${RELEASE}`;
 const FIRST_COMPLETE_SET = 41;
 
@@ -26,25 +26,28 @@ const FIRST_COMPLETE_SET = 41;
 const NETWORK_TIMEOUT_MS = 4000;
 
 const SHELL = {
-    './index.html': '66158044618ac298',
-    './inventory.html': '8e9e6f9ae0d84ac2',
-    './privacy.html': '9d0714a1eea2728a',
-    './terms.html': 'ee87ce247be9758b',
-    './reset.html': '1ed6bbbc8c2366b6',
-    './utilities.css': 'd92b400fbb166da1',
-    './style.css': 'dc017e875e8144fb',
-    './app.js': '414e71038730b093',
-    './inventory.js': '8fb6cdc1879712f4',
+    './index.html': 'a129a9daffa46f22',
+    './inventory.html': '4ab22a420c16649b',
+    './privacy.html': 'fe4fbaa74c1e04ac',
+    './terms.html': '72d248c8b1b490fc',
+    './reset.html': '3d764586596efd65',
+    './utilities.css': 'd11f0f45060564ea',
+    './style.css': 'e761c1b102d7099c',
+    './app.js': '59090692a8204f42',
+    './inventory.js': '6fb284ec26268f6f',
     './sync-core.js': '7941faea3002da5f',
     './sync-badge.js': '62d727bb278cbc93',
     './cloud-list.js': 'b2ef7e01283da9e2',
     './backup.js': '99a096549aeb76fd',
-    './fuel-cycles.js': 'eb17d9d74419b8b5',
-    './tracking-periods.js': '1e449d18c6b86100',
-    './vehicle-profile.js': '6cc50e23c5ccc30d',
+    './fuel-cycles.js': '7f8707d65bcde0ac',
+    './tracking-periods.js': '54dbeb7cf1d6acc0',
+    './insights.js': 'e3e8e29f455d63b4',
+    './charts.js': '40fc89ba2c2830f1',
+    './vehicle-art.js': '8b515e4194d036c9',
+    './vehicle-profile.js': 'fd01a24f8203185f',
     './vehicles.js': '9508be00f9f42770',
     './sw-register.js': 'f0fc7e20252a5133',
-    './manifest.json': 'c7d1c7a71c5092e6',
+    './manifest.json': '01ee8dd7571530a2',
     './icons/favicon.svg': 'c367ebc53e63f22b',
     './icons/apple-touch-icon-180.png': '9a3df5a6a2a90039',
     './icons/icon-192.png': '3fc272be3d82ecbd',
@@ -52,11 +55,11 @@ const SHELL = {
     './vendor/firebase-app.js': 'cad9c0afb80e2dbf',
     './vendor/firebase-auth.js': 'a7a6a88f8edf463b',
     './vendor/firebase-firestore.js': '7cc81764fd7c85db',
-    './vendor/fonts.css': '125eb82abc547115',
-    './vendor/patrick-hand.woff2': '8b53d0eb53b78a55',
-    './vendor/nunito.woff2': '2af868971cf59488',
+    './vendor/fonts.css': '00e6b312ccdfaf10',
+    './vendor/barlow-500.woff2': 'b095dfd194fa466c',
+    './vendor/barlow-700.woff2': 'b9d7ab7e1ce25dfb',
+    './vendor/barlow-condensed-700.woff2': '91133d499ba228a2',
     './vendor/nunito-rupee.woff2': '1ab81ad5cf109362',
-    './vendor/fira-code.woff2': '928650deec008f12',
 };
 
 // Changes daily, so it is not part of the set: always asked for fresh, with

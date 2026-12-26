@@ -12,10 +12,11 @@ A simple, clean, mobile-friendly **Fuel Tracker** Progressive Web App (PWA) buil
 - **Fuel Types**: Petrol, Diesel, LPG (litres) & CNG (kg). Daily city rates cover Petrol and CNG
 - **Vehicles**: any number, each with its own main fuel, optional additional fuel, starting odometer and trip meter or odometer
 - **Auto Average**: Calculates `km/L` or `km/kg` in real-time as you type
-- **Summary Stats**: Total KM, fuel consumed, amount spent, overall mileage
-- **History**: Filterable table (desktop) + responsive cards (mobile)
-- **Export** data as JSON or CSV
-- **Import** data from a JSON backup
+- **Overview**: the month on a dial, every vehicle with its mileage and cost, and the distance measured so far
+- **Insights**: trends, comparisons and takeaways worked out from your own fills, each with the reason it is shown. Filter by vehicle, fuel and period
+- **Unusual readings**: a distance that does not fit the vehicle's history is pointed out. You correct it or confirm it; the app never changes it
+- **Inventory**: price history of the things you buy
+- **Backup and export**: everything as one JSON file, or fuel records as CSV
 - **Offline Support** via Service Worker
 - **Installable PWA** — add to home screen on any device
 - **No backend required** — works entirely in the browser
@@ -34,6 +35,10 @@ fuel-tracker/
 ├── vehicles.js         # Vehicle identity, setup and merging between devices
 ├── tracking-periods.js # Start Fresh and figures per period
 ├── vehicle-profile.js  # Markup of the vehicle profile
+├── insights.js         # Figures, comparisons and takeaways
+├── charts.js           # Charts as plain HTML and SVG
+├── vehicle-art.js      # Vehicle drawings
+├── inventory.html/.js  # Price history of purchases
 ├── manifest.json       # PWA manifest
 ├── service-worker.js   # Offline caching
 ├── README.md
@@ -105,12 +110,12 @@ Then open [http://localhost:8000](http://localhost:8000)
 | **On your device** | Everything is saved in the browser's local storage first, so the app works offline |
 | **Signed out** | Your data stays on this device only |
 | **Signed in with Google** | Fuel entries and items are also copied to your account in Google Firebase (Firestore). The database rules block other users from reading them |
-| **Vehicles and fuel cities** | Saved on the device. They reach your account only if the Firestore rules allow `users/{uid}/settings` |
+| **Vehicles and fuel cities** | Saved on the device and, when signed in, copied to your account. This needs the rules in `firestore.rules` |
 | **Shared devices** | Each Google account sees only its own data |
 | **Deleting** | A deleted entry is removed from your account and your other devices. Its ID and deletion time are kept so an old copy cannot bring it back |
 | **Archiving a vehicle** | It leaves the fuel form and keeps its history. It can be restored |
 | **Resetting or deleting a vehicle** | Deletes its fills for good. If you are signed in, this needs a connection and a finished sync, so no device can bring them back |
-| **Backup** | "Full Backup" on the Data page saves fuel entries, vehicles, fuel cities and items in one JSON file |
+| **Backup** | "Full Backup" in Settings saves fuel entries, vehicles, fuel cities and items in one JSON file |
 | **Restore** | "Restore Backup" adds what is missing. Older JSON exports still work |
 
 > ⚠️ Clearing browser data removes everything that is only on this device: all entries if you are signed out, and anything not synced yet if you are signed in. Make a backup first.
@@ -119,9 +124,10 @@ Then open [http://localhost:8000](http://localhost:8000)
 
 ## 🎨 Design
 
-- The look follows the DoodlePad design system: ivory paper, dashed white cards, Patrick Hand headings, Nunito text.
+- The look is an instrument cluster over plain white sheets, with fills as stops along a road. Lettering is Barlow, drawn after highway signs and number plates.
+- Colour has a meaning: blue for actions and data, green for improvements, amber for doubtful, missing or estimated, red for errors and negative trends.
 - Colours, shadows and fonts are chosen once, as variables at the top of `style.css`. Use its components (`.btn`, `.card`, `.field`, `.choice`, `.stamp`) before adding new ones.
-- Text on the bright brand colours is dark, because white on them is too hard to read. `test-design.js` checks the contrast.
+- `test-design.js` checks contrast, text size and that chart colours cannot be mistaken for good or bad.
 - After adding a class or an icon (`scripts/icons.js`), run `node scripts/build-css.js`, then `node scripts/update-shell.js`.
 - Fonts and icons are part of the app, so they work offline.
 
@@ -135,6 +141,14 @@ Then open [http://localhost:8000](http://localhost:8000)
 - **Start Fresh** begins a new tracking period. Every fill stores its period, so nothing is measured across two periods, on any device.
 - Each fill stores what was typed and what it meant (`log`), so changing a vehicle's settings never changes past fills.
 - Fills from older versions have no `log`. They keep the rules and results they always had.
+
+---
+
+## 🔎 When a Reading Looks Wrong
+
+- A tank is compared with at least four others of the same vehicle and fuel.
+- It is questioned only when its mileage is more than 1.8 times or less than half of the middle value, and a part-filled tank cannot explain it.
+- What you paid always counts. Cost per km and mileage leave the tank out until you correct or confirm the reading.
 
 ---
 

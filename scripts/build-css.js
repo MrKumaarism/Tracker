@@ -12,7 +12,7 @@ const icons = require('./icons.js');
 
 const ROOT = path.join(__dirname, '..');
 const OUTPUT = path.join(ROOT, 'utilities.css');
-const SOURCES = ['index.html', 'inventory.html', 'privacy.html', 'terms.html', 'app.js', 'inventory.js', 'sync-badge.js', 'vehicle-profile.js', 'sw-register.js'];
+const SOURCES = ['index.html', 'inventory.html', 'privacy.html', 'terms.html', 'app.js', 'inventory.js', 'sync-badge.js', 'vehicle-profile.js', 'charts.js', 'sw-register.js'];
 const TAILWIND = fs.readFileSync(path.join(__dirname, 'tailwind.js'), 'utf8');
 
 const readSources = () => SOURCES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');

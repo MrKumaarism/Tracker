@@ -3,6 +3,7 @@ import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChang
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "./vendor/firebase-firestore.js";
 import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
+import { balance, dial, takeaway, initTips } from "./charts.js";
 import { initSyncBadge, wasSignedIn, rememberSignIn, isLoggedOut, noteLogOut, keepStorage } from "./sync-badge.js";
 
 // ponytail: config duplicated from app.js on purpose — fuel tracker stays untouched.
@@ -79,7 +80,7 @@ const dbFirestore = initializeFirestore(app, {
         markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
-            `This device has ${count} ${count === 1 ? 'purchase' : 'purchases'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? Kept separate, ${count === 1 ? 'it stays' : 'they stay'} on this device, ${count === 1 ? 'shows' : 'show'} again when you log out, and can be added later on the Data page of Fuel.`,
+            `This device has ${count} ${count === 1 ? 'purchase' : 'purchases'} not in ${currentUser.email || 'this Google account'}. Add ${count === 1 ? 'it' : 'them'} to this account? Kept separate, ${count === 1 ? 'it stays' : 'they stay'} on this device, ${count === 1 ? 'shows' : 'show'} again when you log out, and can be added later in the Settings of Fuel.`,
             () => reply(true),
             { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
         ),
@@ -249,6 +250,8 @@ const dbFirestore = initializeFirestore(app, {
         addItemRow();
         bindEvents();
         initNavigation();
+        if (location.hash === '#log') navigate('log');
+        initTips();
         initAuth();
         $('main').classList.remove('is-loading');
         if (new URLSearchParams(location.search).has('selfcheck')) selfCheck();
@@ -559,7 +562,7 @@ const dbFirestore = initializeFirestore(app, {
                 <span class="text-on-surface-variant">${sparkline(history.sparkline)}</span>
             </div>
             <div class="flex flex-col gap-1">${lines}</div>
-            <div class="flex flex-wrap gap-x-md gap-y-1 label border-t border-dashed border-outline-variant pt-sm">
+            <div class="flex flex-wrap gap-x-md gap-y-1 label">
                 <span>Low ₹${fmt(history.min)}</span>
                 <span>High ₹${fmt(history.max)}</span>
                 <span>Avg3 ₹${fmt(history.avg3)}</span>
@@ -902,7 +905,7 @@ const dbFirestore = initializeFirestore(app, {
         submitBtn.classList.toggle('btn-secondary', state === 'saved');
 
         if (state === 'saving') submitText.textContent = 'Saving...';
-        else if (state === 'saved') submitText.textContent = '✓ Saved';
+        else if (state === 'saved') submitText.textContent = 'Saved';
         // refreshRowChrome owns the idle label — it knows about "Save all (n)".
         else refreshRowChrome();
     }
@@ -961,6 +964,7 @@ const dbFirestore = initializeFirestore(app, {
     function render() {
         renderFilters();
         renderStats();
+        renderMovers();
         renderDashboard();
     }
 
@@ -980,6 +984,73 @@ const dbFirestore = initializeFirestore(app, {
         statCategories.textContent = new Set(purchases.map(p => p.category).filter(Boolean)).size;
     }
 
+    const MOVERS_SHOWN = 6;
+
+    /** Latest purchase of each product against the one before. A pack and a kilo cannot be compared. */
+    function priceChanges(entries) {
+        const newestFirst = annotate(entries).filter(e => e.productKey).sort((a, b) => b.stamp - a.stamp);
+        const latest = [...new Map(newestFirst.reverse().map(e => [e.productKey, e])).values()];
+        return latest.filter(e => e.deltaPct && e.previous.unit === e.unit)
+            .sort((a, b) => Math.abs(b.deltaPct) - Math.abs(a.deltaPct));
+    }
+
+    /** Products bought at least twice in the same unit, by the direction of the last change. */
+    function priceDirections(entries) {
+        const latest = [...new Map(annotate(entries).filter(e => e.productKey).sort((a, b) => a.stamp - b.stamp).map(e => [e.productKey, e])).values()];
+        const comparable = latest.filter(e => e.deltaPct !== null && e.previous.unit === e.unit);
+        const count = (test) => comparable.filter(e => test(e.deltaPct)).length;
+        return { dearer: count(d => d > 0), same: count(d => d === 0), cheaper: count(d => d < 0), single: latest.length - comparable.length };
+    }
+
+    function renderDial() {
+        const { dearer, same, cheaper, single } = priceDirections(purchases);
+        const part = (name, color, value, note) => ({ name, color, value, note, text: String(value) });
+        $('#priceDial').innerHTML = purchases.length ? dial([
+            part('Dearer than last time', '#F87171', dearer), part('Same price', '#94A3B8', same), part('Cheaper than last time', '#4ADE80', cheaper),
+            part('Nothing to compare yet', '#475569', single, 'bought once, or in another pack size'),
+        ], dearer || !cheaper ? { value: String(dearer), caption: dearer === 1 ? 'price went up' : 'prices went up' } : { value: String(cheaper), caption: cheaper === 1 ? 'price went down' : 'prices went down' })
+            : `<p class="text-base">${currentUser ? 'Nothing logged yet.' : 'Nothing on this device. Log what you buy, or sign in to load your saved items.'}</p>`;
+    }
+
+    const NOTABLE_CHANGE = 10;
+
+    /** The largest rise and fall, with the best price ever paid in the same unit. */
+    function renderTakeaways(changes) {
+        const notable = changes.filter(e => Math.abs(e.deltaPct) >= NOTABLE_CHANGE);
+        const picks = [notable.find(e => e.deltaPct > 0), notable.find(e => e.deltaPct < 0)].filter(Boolean);
+        const list = picks.map((e) => {
+            const isUp = e.deltaPct > 0;
+            const paid = purchases.filter(p => p.productKey === e.productKey && p.unit === e.unit);
+            const best = paid.reduce((a, b) => (priceOf(b) < priceOf(a) ? b : a));
+            const bestText = best.id === e.id ? ' That is the lowest you have paid.' : ` The lowest you have paid is ₹${fmt(priceOf(best))}${best.store ? ` at ${best.store}` : ''}.`;
+            return takeaway({
+                tone: isUp ? 'bad' : 'good', icon: isUp ? 'arrow_up' : 'arrow_down', label: isUp ? 'Dearer' : 'Cheaper',
+                title: `${e.productName} is ${Math.abs(e.deltaPct).toFixed(0)}% ${isUp ? 'dearer' : 'cheaper'}`,
+                text: `₹${fmt(e.price)} per ${e.unit}, it was ₹${fmt(e.previousPrice)} on ${formatStamp(e.previousStamp, true)}.${bestText}`,
+                why: `Compares your last two purchases of it in the same unit. Shown for the largest change of ${NOTABLE_CHANGE}% or more in each direction.`,
+            });
+        });
+        $('#priceTakeaways').classList.toggle('hidden', !list.length);
+        $('#priceTakeawaysList').innerHTML = `<ul class="takeaways">${list.join('')}</ul>`;
+    }
+
+    function renderMovers() {
+        const changes = priceChanges(purchases);
+        renderDial();
+        renderTakeaways(changes);
+        const dearer = changes.filter(e => e.deltaPct > 0).length;
+        const box = $('#priceMovers');
+        box.classList.toggle('hidden', !changes.length);
+        if (!changes.length) return;
+        const rows = changes.slice(0, MOVERS_SHOWN).sort((a, b) => b.deltaPct - a.deltaPct).map(e => ({
+            name: e.productName, value: e.deltaPct, text: `${Math.abs(e.deltaPct).toFixed(0)}%`,
+            tone: e.deltaPct > 0 ? 'bad' : 'good', icon: e.deltaPct > 0 ? 'arrow_up' : 'arrow_down',
+            detail: `${e.productName}: ₹${fmt(e.price)} per ${e.unit}, was ₹${fmt(e.previousPrice)}`,
+        }));
+        box.innerHTML = `<h3>Price changes</h3>
+            <p class="hint">Since the purchase before: ${dearer} dearer, ${changes.length - dearer} cheaper</p>${balance(rows)}`;
+    }
+
     function renderDashboard() {
         const visible = sortEntries(
             annotate(purchases).filter(e =>
@@ -991,7 +1062,7 @@ const dbFirestore = initializeFirestore(app, {
         dashEmpty.textContent = purchases.length
             ? 'No entries match this search or filter.'
             : (currentUser
-                ? 'Nothing logged yet. Add an item on the Log tab.'
+                ? 'Nothing logged yet. Tap Log items to add the first one.'
                 : 'Nothing on this device. Sign in to load your saved items.');
 
         dashCount.textContent = visible.length
@@ -1007,7 +1078,7 @@ const dbFirestore = initializeFirestore(app, {
     function renderSortIndicators() {
         $$('.sort-btn').forEach(btn => {
             const active = btn.dataset.sort === sortKey;
-            const arrow = active ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '';
+            const arrow = active ? (sortDir === 'asc' ? ' ↑' : ' ↓') : '';
             btn.textContent = btn.dataset.sort === 'purchased' ? 'Purchased' + arrow
                 : btn.dataset.sort.charAt(0).toUpperCase() + btn.dataset.sort.slice(1) + arrow;
             btn.classList.toggle('text-on-surface', active);
@@ -1018,7 +1089,7 @@ const dbFirestore = initializeFirestore(app, {
         if (entry.deltaPct === null) return '<span class="text-on-surface-variant">first purchase</span>';
         const up = entry.deltaPct > 0;
         const flat = entry.deltaPct === 0;
-        const arrow = flat ? '—' : up ? '▲' : '▼';
+        const arrow = flat ? '' : `<span class="icon text-[14px]" data-icon="${up ? 'arrow_up' : 'arrow_down'}" aria-hidden="true"></span>`;
         const tone = flat ? 'text-on-surface-variant' : up ? 'text-error' : 'text-success';
         return `<span class="${tone} font-bold">${arrow} ${Math.abs(entry.deltaPct).toFixed(1)}%</span>
                 <span class="text-on-surface-variant">· was ₹${fmt(entry.previousPrice)} on ${formatStamp(entry.previousStamp, true)}</span>`;
@@ -1056,17 +1127,14 @@ const dbFirestore = initializeFirestore(app, {
         return `
         <div class="card flex flex-col gap-xs">
             <div class="flex items-start justify-between gap-sm">
-                <span class="text-sm font-bold text-on-surface min-w-0 truncate">${escapeHtml(entry.productName)}</span>
-                <span class="text-base font-bold text-on-surface shrink-0">₹${fmt(entry.price)}</span>
-            </div>
-            <div class="label">
-                ${escapeHtml(entry.category)} · ${escapeHtml(entry.unit)}
+                <span class="text-base font-bold text-on-surface min-w-0 truncate">${escapeHtml(entry.productName)}</span>
+                <span class="price">₹${fmt(entry.price)}</span>
             </div>
             <div class="hint">
-                ${formatStamp(entry.stamp)}${entry.store ? ' · ' + escapeHtml(entry.store) : ''}
+                ${escapeHtml(entry.category)} · ${escapeHtml(entry.unit)} · ${formatStamp(entry.stamp)}${entry.store ? ' · ' + escapeHtml(entry.store) : ''}
             </div>
             ${entry.notes ? `<div class="hint italic">${escapeHtml(entry.notes)}</div>` : ''}
-            <div class="flex items-center justify-between gap-sm pt-xs border-t border-dashed border-outline-variant">
+            <div class="flex items-center justify-between gap-sm">
                 <div class="text-xs flex flex-wrap gap-x-1">${deltaMarkup(entry)}</div>
                 <div class="flex gap-xs shrink-0">
                     <button data-edit="${entry.id}" class="icon-btn" aria-label="Edit ${escapeHtml(entry.productName)}">
@@ -1202,6 +1270,9 @@ const dbFirestore = initializeFirestore(app, {
         console.assert(SUGGEST.product().join() === 'Dal,Milk,Rice', 'product suggestions must dedupe and sort');
         console.assert(SUGGEST.category().includes('Dairy'), 'category suggestions must include used values');
         purchases = [];
+        console.assert(priceChanges(rows).map(e => e.id).join() === 'b', 'only a repeated product has a change');
+        console.assert(JSON.stringify(priceDirections(rows)) === '{"dearer":1,"same":0,"cheaper":0,"single":2}', 'every product is counted once');
+        console.assert(!priceChanges([rows[0], { ...rows[1], unit: '500ml' }]).length, 'different units must not be compared');
         console.assert(slug('  Amul  Milk!! ') === 'amul-milk', 'slug normalisation wrong');
         console.assert(normaliseLabel('  dry   fruits ') === 'Dry Fruits', 'label normalisation wrong');
         console.log('inventory self-check done');

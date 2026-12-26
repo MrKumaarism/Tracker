@@ -112,8 +112,8 @@ export function startFresh(vehicle, { start, mode, baseline, primaryFuel, additi
 /** Undo a Start Fresh that has no fills yet. */
 export const withoutPeriod = (vehicle, id) => ({ ...vehicle, periods: (vehicle.periods || []).filter(p => p.id !== id) });
 
-/** Figures per period, newest first. Every fuel keeps its own unit: km/L and km/kg are never averaged. */
-export function periodSummaries(vehicle, fills, periodOf) {
+/** Figures per period, newest first. Averages use only tanks that pass `isTrusted`. Every fuel keeps its own unit: km/L and km/kg are never averaged. */
+export function periodSummaries(vehicle, fills, periodOf, isTrusted = () => true) {
     const periods = periodsOf(vehicle, fills);
     const sum = (list, field) => list.reduce((total, e) => total + (e[field] || 0), 0);
     return periods.map((period, i) => {
@@ -132,12 +132,13 @@ export function periodSummaries(vehicle, fills, periodOf) {
             count: own.length,
             spent: sum(own, 'spent'),
             km: sum(cycles.filter(f => f.status === 'completed'), 'distanceDriven'),
-            cost: runningCost(own),
+            cost: runningCost(own, isTrusted),
+            doubtful: own.filter(f => f.status === 'completed' && !isTrusted(f)).length,
             unmeasuredSpent: sum(own.filter(f => f.status === 'unmeasured'), 'spent'),
             activeSpent: sum(own.filter(f => f.status === 'pending'), 'spent'),
             fuels: fuels.map((fuel) => {
                 const bought = own.filter(f => f.fuelType === fuel);
-                const done = bought.filter(f => f.status === 'completed');
+                const done = bought.filter(f => f.status === 'completed' && isTrusted(f));
                 const km = sum(done, 'distanceDriven');
                 const qty = sum(done, 'qty');
                 return { fuel, spent: sum(bought, 'spent'), qty: sum(bought, 'qty'), mileage: km > 0 && qty > 0 ? km / qty : null };

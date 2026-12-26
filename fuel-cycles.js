@@ -348,7 +348,10 @@ export function runningCost(fills, isCounted = () => true) {
 // A tank's distance is only known once the NEXT fill is logged, so it is
 // credited to the month the tank was bought — not the month it was driven
 // out. Pending (latest) fills therefore contribute spend but no distance.
-export function buildMonthlySummary(list, keyOf = (e) => e.vehicleType) {
+//
+// `isTrusted`: a tank whose distance looks wrong keeps its money and its
+// kilometres in the totals, and stays out of `rated`, which averages use.
+export function buildMonthlySummary(list, keyOf = (e) => e.vehicleType, isTrusted = () => true) {
     const months = new Map();
 
     list.forEach(e => {
@@ -360,7 +363,7 @@ export function buildMonthlySummary(list, keyOf = (e) => e.vehicleType) {
                 key, spent: 0, entries: 0, pending: 0,
                 km: 0, spentCompleted: 0,
                 spentPending: 0, qtyPending: 0, spentUnmeasured: 0,
-                spentSupport: 0, qtySupport: 0, groups: new Map(),
+                spentSupport: 0, qtySupport: 0, doubtful: 0, rated: { km: 0, spent: 0, qty: 0 }, groups: new Map(),
             });
         }
         const m = months.get(key);
@@ -372,7 +375,7 @@ export function buildMonthlySummary(list, keyOf = (e) => e.vehicleType) {
                 key: vehicle, vehicleType: e.vehicleType, fuelType: e.fuelType, sample: e,
                 spent: 0, qty: 0, km: 0, qtyCompleted: 0,
                 spentCompleted: 0, spentPending: 0, qtyPending: 0,
-                support: true,
+                support: true, rated: { km: 0, spent: 0, qty: 0 },
                 entries: 0, pending: 0,
             });
         }
@@ -397,6 +400,8 @@ export function buildMonthlySummary(list, keyOf = (e) => e.vehicleType) {
             m.spentCompleted += spent;
             g.spentCompleted += spent;
             g.qtyCompleted   += qty;
+            if (!isTrusted(e)) { m.doubtful++; return; }
+            for (const { rated } of [m, g]) { rated.km += km; rated.spent += spent; rated.qty += qty; }
         } else if (e.status === 'unmeasured') {
             // Driven, but nobody knows how far: spend only.
             m.spentUnmeasured += spent;

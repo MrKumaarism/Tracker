@@ -5,9 +5,12 @@ import { createStore, createSync, nextStamp } from "./sync-core.js";
 import { cloudList } from "./cloud-list.js";
 import { buildBackup, readBackup, newerRows, restoreTarget } from "./backup.js";
 import { FUELS, fuelUnit, readLog, vehicleKey, linkFills, previewFill, runningCost, buildMonthlySummary, expandOdometer, odometerPrefix } from "./fuel-cycles.js";
-import { VEHICLE_TYPES, iconFor, readSaved, vehicleList, vehicleFromFills, createVehicle, updateVehicle, fuelSetup, logFor, stampChanges, mergeVehicles, restoreVehicles, mergeCities, isSameSettings } from "./vehicles.js";
+import { VEHICLE_TYPES, readSaved, vehicleList, vehicleFromFills, createVehicle, updateVehicle, fuelSetup, logFor, stampChanges, mergeVehicles, restoreVehicles, mergeCities, isSameSettings } from "./vehicles.js";
 import { periodFor, periodSummaries, earliestStart, startFresh, withoutPeriod, currentPeriod, baselineOf, trackingStart, withTrackingStart } from "./tracking-periods.js";
 import { trackingHtml, actionsHtml } from "./vehicle-profile.js";
+import { takeaways, mileageSeries, sharesOf, timeline, keyFigures, oddTanks, isOneSeries, costDrivers, pendingTanks, compareVehicles, periodOfMonths, hasFullPeriodBefore, judgeTank, isConfirmed, describeOdd } from "./insights.js";
+import { takeaway, dial, donut, columns, mileageLine, levelLegend, spark, balance, meter, initTips } from "./charts.js";
+import { vehicleArt } from "./vehicle-art.js";
 import { initSyncBadge, describeSync, describePrivacy, wasSignedIn, rememberSignIn, isLoggedOut, loggedOutAccount, noteLogOut, keepStorage } from "./sync-badge.js";
 
 const firebaseConfig = {
@@ -76,6 +79,8 @@ const dbFirestore = initializeFirestore(app, {
     let removedVehicles = [];    // archived: off the fuel form, kept with their settings and history
     let deletedVehicles = [];    // deleted for good: only { id, recordName, at }
     let periodOf = new Map();
+    let closers = new Map();     // tank -> the fill whose reading measured it
+    let doubtful = new Map();    // tanks whose distance looks wrong, see insights.js
     let profileId = null;        // vehicle whose profile is open
     let modeOpen = false;        // is the choice of reading unfolded on the fuel form?
     let fullReading = false;     // typing the whole odometer, not its last three digits
@@ -91,7 +96,10 @@ const dbFirestore = initializeFirestore(app, {
     let unsubscribeSnapshot = null;
     let unsubscribeVehiclesSnapshot = null;
     let unsubscribePreferencesSnapshot = null;
-    let activeFilter = 'All';
+    const DEFAULT_MONTHS = 6;
+    let filters = { vehicle: null, fuel: null };
+    let periodMonths = DEFAULT_MONTHS;   // 0: everything
+    let trendMeasure = 'spent';
 
     // ─── Storage & sync ───
     // Every write goes through `sync.commit`: this device first, then the cloud.
@@ -112,7 +120,7 @@ const dbFirestore = initializeFirestore(app, {
         markers: true,
         onEvent: handleSyncEvent,
         askToAdopt: (count, reply) => showConfirm(
-            `This device has ${countText({ entries: { length: count }, purchases: [], vehicles, archivedVehicles: removedVehicles })} not in ${currentUser.email || 'this Google account'}. Add them to this account? Kept separate, they stay on this device, show again when you log out, and can be added later on the Data page.`,
+            `This device has ${countText({ entries: { length: count }, purchases: [], vehicles, archivedVehicles: removedVehicles })} not in ${currentUser.email || 'this Google account'}. Add them to this account? Kept separate, they stay on this device, show again when you log out, and can be added later in Settings.`,
             () => reply(true),
             { yes: 'Add', no: 'Keep separate', onCancel: () => reply(false), destructive: false },
         ),
@@ -428,13 +436,17 @@ const dbFirestore = initializeFirestore(app, {
 
     const knownVehicles = () => [...vehicles, ...removedVehicles];
     const keyOf = (entry) => vehicleKey(entry, knownVehicles());
+    const closerOf = (id) => closers.get(id) || null;
+    const isTrusted = (entry) => !doubtful.has(entry.id);
     const fillsOf = (id) => entries.filter(e => keyOf(e) === id);
     const findVehicle = (id) => knownVehicles().find(v => v.id === id)
         || (fillsOf(id).length ? vehicleFromFills(id, fillsOf(id)) : null);
     const nameOf = (entry) => knownVehicles().find(v => v.id === keyOf(entry))?.name || readLog(entry)?.vehicleName || entry.vehicleType;
+    const VEHICLE_ICONS = { Car: 'car', Bike: 'bike', Scooty: 'scooter', Other: 'van' };
+    const vehicleIcon = (type) => `<span class="icon vehicle" data-icon="${VEHICLE_ICONS[type] || 'car'}" aria-hidden="true"></span>`;
     const iconOf = (entry) => {
         const vehicle = knownVehicles().find(v => v.id === keyOf(entry));
-        return esc(vehicle?.emoji || iconFor(vehicle?.type || readLog(entry)?.kind || entry.vehicleType));
+        return vehicleIcon(vehicle?.type || readLog(entry)?.kind || entry.vehicleType);
     };
 
     const stamped = (before, after = before, options) => stampChanges(before, after, nextStamp(before), options);
@@ -546,25 +558,34 @@ const dbFirestore = initializeFirestore(app, {
         vehicleRadioGroup.innerHTML = vehicles.map(v => `<label class="flex-1 min-w-[95px] cursor-pointer">
                 <input type="radio" name="vehicleType" value="${esc(v.id)}" ${v.id === chosen ? 'checked' : ''} class="peer sr-only">
                 <div class="choice">
-                    <div class="flex items-center justify-center gap-xs min-w-0 max-w-full">
-                        <span class="text-base shrink-0">${esc(v.emoji || iconFor(v.type))}</span>
-                        <span class="text-sm font-bold truncate">${esc(v.name)}</span>
-                    </div>
-                    <span class="text-xs font-semibold opacity-80">${esc(v.type || 'Vehicle')}</span>
+                    ${vehicleIcon(v.type)}
+                    <span class="max-w-full break-words">${esc(v.name)}</span>
                 </div>
             </label>`).join('');
         // Another vehicle than before brings its own fuel and way of measuring.
         renderFuelOptions({ keepFuel: chosen === before });
     }
 
+    const PERIODS = [[1, 'Month'], [3, '3 mo'], [6, '6 mo'], [12, '1 year'], [0, 'All']];
+
+    function clearFilters() {
+        filters = { vehicle: null, fuel: null };
+        periodMonths = DEFAULT_MONTHS;
+        historySearch.value = '';
+    }
+
     /** One pill per fuel and vehicle that has fills, plus the current vehicles. */
     function renderFilters() {
         const fuels = FUELS.filter(f => entries.some(e => e.fuelType === f) || vehicles.some(v => v.fuelTypes?.includes(f)));
         const inHistory = new Map(entries.map(e => [keyOf(e), `${iconOf(e)} ${esc(nameOf(e))}`]));
-        const cars = new Map([...vehicles.map(v => [v.id, `${esc(v.emoji || iconFor(v.type))} ${esc(v.name)}`]), ...inHistory]);
-        const pills = [['All', 'All'], ...fuels.map(f => [`fuel:${f}`, f]), ...[...cars].map(([id, label]) => [`vehicle:${id}`, label])];
-        if (!pills.some(([key]) => key === activeFilter)) activeFilter = 'All';
-        historyFilters.innerHTML = pills.map(([key, label]) => `<button type="button" class="filter-pill ${key === activeFilter ? 'active' : ''}" data-filter="${esc(key)}">${label}</button>`).join('');
+        const cars = new Map([...vehicles.map(v => [v.id, `${vehicleIcon(v.type)} ${esc(v.name)}`]), ...inHistory]);
+        if (!cars.has(filters.vehicle)) filters = { ...filters, vehicle: null };
+        if (!fuels.includes(filters.fuel)) filters = { ...filters, fuel: null };
+        const pills = [['All', 'All', !filters.vehicle && !filters.fuel],
+            ...[...cars].map(([id, label]) => [`vehicle:${id}`, label, id === filters.vehicle]),
+            ...fuels.map(f => [`fuel:${f}`, f, f === filters.fuel])];
+        historyFilters.innerHTML = pills.map(([key, label, isOn]) => `<button type="button" class="filter-pill ${isOn ? 'active' : ''}" aria-pressed="${isOn}" data-filter="${esc(key)}">${label}</button>`).join('');
+        $('#periodFilter').innerHTML = PERIODS.map(([months, label]) => `<button type="button" class="${months === periodMonths ? 'active' : ''}" aria-pressed="${months === periodMonths}" data-months="${months}">${label}</button>`).join('');
     }
 
     // ─── Add / edit vehicle ───
@@ -708,12 +729,12 @@ const dbFirestore = initializeFirestore(app, {
         const fuels = [picked('newPrimaryFuel'), ...pickedAll('newAdditionalFuel')].filter(Boolean);
         $('#vehicleFuelPrices').innerHTML = fuels.map((fuel) => {
             const city = LIVE_RATE_FUELS.includes(fuel)
-                ? `<select data-city-for="${esc(fuel)}" aria-label="${esc(fuel)} city" class="field flex-1">
+                ? `<select data-city-for="${esc(fuel)}" aria-label="${esc(fuel)} city" class="field field-small flex-1">
                         <option value="">App default (${esc(getCityName(userFuelCities[fuel]))})</option>${cityOptions}</select>`
                 : '<span class="flex-1 hint">No daily rate</span>';
             return `<div class="flex items-center gap-sm">
                     <span class="w-14 text-sm font-bold text-on-surface">${esc(fuel)}</span>${city}
-                    <input data-price-for="${esc(fuel)}" type="number" inputmode="decimal" min="0" step="0.01" placeholder="₹/${fuelUnit(fuel)}" aria-label="Your ${esc(fuel)} price" class="field !w-28 shrink-0">
+                    <input data-price-for="${esc(fuel)}" type="number" inputmode="decimal" min="0" step="0.01" placeholder="₹/${fuelUnit(fuel)}" aria-label="Your ${esc(fuel)} price" class="field field-small !w-24 shrink-0">
                 </div>`;
         }).join('');
         $$('[data-city-for]').forEach((el) => { el.value = cities[el.dataset.cityFor] || ''; });
@@ -773,7 +794,7 @@ const dbFirestore = initializeFirestore(app, {
 
     function renderManageVehiclesUI() {
         const row = (v) => `<button type="button" data-vehicle="${esc(v.id)}" class="row">
-                <span class="text-2xl shrink-0">${esc(v.emoji || iconFor(v.type))}</span>
+                <span class="badge">${vehicleIcon(v.type)}</span>
                 <span class="flex flex-col min-w-0 flex-1">
                     <span class="text-sm font-bold text-on-surface truncate">${esc(v.name)}</span>
                     <span class="hint">${vehicleDetails(v)}</span>
@@ -810,10 +831,11 @@ const dbFirestore = initializeFirestore(app, {
         if (!vehicle) { profileId = null; return; }
         const fills = fillsOf(vehicle.id);
         const isInUse = vehicles.some(v => v.id === vehicle.id);
-        $('#profileIcon').textContent = vehicle.emoji || iconFor(vehicle.type);
+        $('#profileIcon').innerHTML = vehicleArt(vehicle.type);
+        $('#profileIcon').style.setProperty('--paint', seriesOf(vehicle.id).color);
         $('#profileName').textContent = vehicle.name;
         $('#profileId').textContent = `Vehicle ID: ${vehicle.id}`;
-        $('#profileTracking').innerHTML = trackingHtml(periodSummaries(vehicle, fills, periodOf), textFormat);
+        $('#profileTracking').innerHTML = trackingHtml(periodSummaries(vehicle, fills, periodOf, isTrusted), textFormat);
 
         const now = currentPeriod(vehicle, fills);
         const canUndo = isInUse && now.id && vehicle.periods?.some(p => p.id === now.id) && !fills.some(f => periodOf.get(f.id) === now.id);
@@ -842,7 +864,7 @@ const dbFirestore = initializeFirestore(app, {
     // ─── Archive ───
     function archiveVehicle(vehicle) {
         const count = fillsOf(vehicle.id).length;
-        showConfirm(`Archive ${vehicle.name}? It leaves the fuel form. ${count ? `Its ${count} ${count === 1 ? 'fill stays' : 'fills stay'} in your history and totals.` : ''} You can restore it from the Data page.`, () => {
+        showConfirm(`Archive ${vehicle.name}? It leaves the fuel form. ${count ? `Its ${count} ${count === 1 ? 'fill stays' : 'fills stay'} in your history and totals.` : ''} You can restore it from Settings.`, () => {
             // It may have been changed elsewhere while this was open.
             vehicle = findVehicle(vehicle.id) || vehicle;
             const saved = saveVehicles({ list: vehicles.filter(v => v.id !== vehicle.id), archived: [...removedVehicles, stamped(vehicle, vehicle, { state: true })] });
@@ -898,7 +920,7 @@ const dbFirestore = initializeFirestore(app, {
         const today = localToday();
         const start = earliest > today ? earliest : today;
         openDialog(`Start fresh with ${vehicle.name}`, `
-            <p class="text-sm text-on-surface-variant">A new tracking period begins. Everything logged so far stays in your history. Fuel still in the tank now keeps its cost, without a distance.</p>
+            <p class="text-sm text-on-surface-variant">A new tracking period begins. Everything logged so far stays in your history. The last fill keeps its cost, without a distance.</p>
             <label class="flex flex-col gap-xs"><span class="${FIELD_LABEL}">Start date</span>
                 <input id="freshDate" type="date" class="${FIELD}" value="${start}" min="${earliest}" max="${start}" required></label>
             <div class="flex flex-col gap-xs"><span class="${FIELD_LABEL}">Read distance from</span>
@@ -1079,6 +1101,8 @@ const dbFirestore = initializeFirestore(app, {
         initSyncStatus();
         bindEvents();
         initNavigation();
+        if (location.hash === '#log') navigate('log');
+        initTips();
         render();
         $('main').classList.remove('is-loading');
 
@@ -1110,6 +1134,9 @@ const dbFirestore = initializeFirestore(app, {
         entries = linked.entries;
         odometerAt = linked.odometer;
         periodOf = linked.periodOf;
+        const byId = new Map(entries.map(e => [e.id, e]));
+        closers = new Map([...linked.previous].map(([closer, tank]) => [tank, byId.get(closer)]));
+        doubtful = oddTanks(entries, keyOf, closerOf);
         return entries;
     }
 
@@ -1161,7 +1188,7 @@ const dbFirestore = initializeFirestore(app, {
         vehicleForm.reset();
         toastEl.classList.remove('toast-show');
         historySearch.value = '';
-        activeFilter = 'All';
+        clearFilters();
         if (profileId) {
             vehicleFormStart = null;
             leaveProfile();
@@ -1374,7 +1401,7 @@ const dbFirestore = initializeFirestore(app, {
                 updateLivePriceUI({ forceInput: true });
                 const cityName = getCityName(newCity);
                 const liveRate = getLiveRate(fuelType, newCity);
-                showToast(`📍 ${fuelType} city set to ${cityName} (₹${liveRate.toFixed(2)})`);
+                showToast(`${fuelType} city set to ${cityName} (₹${liveRate.toFixed(2)})`);
             });
         }
 
@@ -1384,7 +1411,7 @@ const dbFirestore = initializeFirestore(app, {
                 syncPreferencesUI();
                 const isPetrol = $('input[name="fuelType"]:checked')?.value === 'Petrol';
                 updateLivePriceUI({ forceInput: isPetrol });
-                showToast(`📍 Default Petrol city set to ${getCityName(e.target.value)}`);
+                showToast(`Default Petrol city set to ${getCityName(e.target.value)}`);
             });
         }
 
@@ -1394,7 +1421,7 @@ const dbFirestore = initializeFirestore(app, {
                 syncPreferencesUI();
                 const isCng = $('input[name="fuelType"]:checked')?.value === 'CNG';
                 updateLivePriceUI({ forceInput: isCng });
-                showToast(`📍 Default CNG city set to ${getCityName(e.target.value)}`);
+                showToast(`Default CNG city set to ${getCityName(e.target.value)}`);
             });
         }
 
@@ -1416,9 +1443,34 @@ const dbFirestore = initializeFirestore(app, {
         historyFilters.addEventListener('click', (e) => {
             const pill = e.target.closest('.filter-pill');
             if (!pill) return;
-            activeFilter = pill.dataset.filter;
-            $$('.filter-pill').forEach(p => p.classList.toggle('active', p === pill));
+            const [kind, id] = [pill.dataset.filter.split(':')[0], pill.dataset.filter.slice(pill.dataset.filter.indexOf(':') + 1)];
+            // A vehicle and a fuel can be chosen together; choosing one again lets go of it.
+            filters = kind === 'All' ? { vehicle: null, fuel: null } : { ...filters, [kind]: filters[kind] === id ? null : id };
+            renderFilters();
             renderHistory();
+        });
+
+        $('#periodFilter').addEventListener('click', (e) => {
+            const months = e.target.closest('[data-months]')?.dataset.months;
+            if (months === undefined) return;
+            periodMonths = Number(months);
+            renderFilters();
+            renderHistory();
+        });
+        $('#insights').addEventListener('click', onInsightClick);
+        historyList.addEventListener('click', (e) => {
+            const undo = e.target.closest('[data-unconfirm]');
+            if (undo) setConfirmed(undo.dataset.unconfirm);
+            else onInsightClick(e);
+        });
+        $('#logScope').addEventListener('click', (e) => { if (e.target.closest('button')) emptyAddBtn.click(); });
+        $('#topInsightsList').addEventListener('click', onInsightClick);
+        $('#allInsightsBtn').addEventListener('click', () => navigate('history'));
+        $('#garageList').addEventListener('click', (e) => {
+            const log = e.target.closest('[data-log-for]');
+            const open = e.target.closest('[data-open-vehicle]');
+            if (log) startFill(log.dataset.logFor);
+            else if (open) openProfile(open.dataset.openVehicle);
         });
 
         // History search
@@ -1426,9 +1478,9 @@ const dbFirestore = initializeFirestore(app, {
 
         // Empty state → go to dashboard
         emptyAddBtn.addEventListener('click', () => {
-            if (!entries.length) { navigate('dashboard'); return; }
-            activeFilter = 'All';
-            historySearch.value = '';
+            if (!entries.length) { navigate('log'); return; }
+            clearFilters();
+            periodMonths = 0;
             renderFilters();
             renderHistory();
         });
@@ -1715,10 +1767,12 @@ const dbFirestore = initializeFirestore(app, {
         if (!closed) return;
 
         const distance = form.reading !== null || form.keepsOld ? closed.distanceDriven : null;
-        const from = form.mode === 'odometer' && distance !== null ? ` (${formatNumber(form.reading)} - ${formatNumber(preview.before)})` : '';
+        const from = $('#prev-cycle-from');
+        from.textContent = form.mode === 'odometer' && distance !== null ? `${formatNumber(form.reading)} − ${formatNumber(preview.before)}` : '';
+        from.classList.toggle('hidden', !from.textContent);
         $('#prev-cycle-amount').textContent = '₹' + closed.spent.toFixed(2);
         $('#prev-cycle-qty').textContent = `${closed.qty} ${fuelUnit(closed.fuelType)}`;
-        $('#prev-cycle-distance').textContent = distance === null ? '--' : `${formatNumber(distance)} km${from}`;
+        $('#prev-cycle-distance').textContent = distance === null ? '? km' : `${formatNumber(distance)} km`;
         $('#prev-cycle-mileage').textContent = distance && closed.mileage ? `${closed.mileage.toFixed(2)} km/${fuelUnit(closed.fuelType)}` : '--';
         $('#prev-cycle-cost').textContent = distance && closed.costPerKm ? `₹${closed.costPerKm.toFixed(2)}/km` : '--';
     }
@@ -1751,8 +1805,17 @@ const dbFirestore = initializeFirestore(app, {
             crossing: () => `The last three digits are lower than at the last fill, so this is read as ${km(reading)}. If that is wrong, go back and use Full reading.`,
             ambiguous: () => `This is read as ${km(reading)}. If it should be ${km(reading + 1000)}, go back and use Full reading.`,
             zero: () => 'That is 0 km since the last fill.',
+            unusual: () => `${describeOdd(unusualTank({ reading, preview, vehicle, draft }), `km/${fuelUnit(preview.closed.fuelType)}`)} If it is right, save it.`,
             large: () => `That is ${km(preview.closed.distanceDriven)} since the last fill.`,
         }[code]();
+    }
+
+    /** Would this reading give the tank it closes a figure unlike all the others? */
+    function unusualTank({ preview, draft, reading }) {
+        const tank = preview?.closed;
+        if (!tank || reading === null || isConfirmed(tank, draft)) return null;
+        const odd = judgeTank(tank, fillsOf(keyOf(tank)).filter(e => e.fuelType === tank.fuelType), draft.qty);
+        return odd && { tank, ...odd };
     }
 
     function handleSubmit(e) {
@@ -1763,10 +1826,14 @@ const dbFirestore = initializeFirestore(app, {
         if (problem) { showToast(problem); return; }
 
         const readingWarnings = form.reading !== null && ['crossing', 'ambiguous'].includes(form.readAs) ? [form.readAs] : [];
-        const warnings = form.keepsOld ? [] : [...readingWarnings, ...(form.preview?.warnings || [])];
+        const isUnusual = !form.keepsOld && Boolean(unusualTank(form));
+        const others = (form.preview?.warnings || []).filter(code => !(isUnusual && code === 'large'));
+        const warnings = form.keepsOld ? [] : [...readingWarnings, ...others, ...(isUnusual ? ['unusual'] : [])];
         if (warnings.length === 0) { saveEntry(form); return; }
         showConfirm(`${warnings.map(code => warningText(code, form)).join(' ')} Save it?`, () => {
-            if (!saving) saveEntry(form);
+            // Saving it after this question is the confirmation.
+            const draft = isUnusual ? { ...form.draft, confirmedKm: form.preview.closed.distanceDriven } : form.draft;
+            if (!saving) saveEntry({ ...form, draft });
         }, { yes: 'Save', no: 'Go back', destructive: false });
     }
 
@@ -1806,9 +1873,11 @@ const dbFirestore = initializeFirestore(app, {
                     showToast(wasEditing ? 'Entry updated' : `Entry saved${resetTrip ? '. Reset Trip Meter to 0.' : ''}`);
                     resetForm();
                     finishSaving(origHtml);
+                    // Back to where the result shows, unless the person has moved on.
+                    if (!$('#page-log').classList.contains('hidden')) navigate(wasEditing ? 'history' : 'dashboard');
                     render();
-                }, 1500);
-            }, 600);
+                }, 900);
+            }, 200);
         } catch (err) {
             console.error('Save failed:', err);
             finishSaving(origHtml);
@@ -1860,12 +1929,8 @@ const dbFirestore = initializeFirestore(app, {
         deleteEditBtn.classList.remove('hidden');
 
         calculateLive();
-        navigate('dashboard');
+        navigate('log');
 
-        // Scroll form into view
-        setTimeout(() => {
-            fuelForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 400);
     }
 
     function cancelEdit() {
@@ -1905,7 +1970,7 @@ const dbFirestore = initializeFirestore(app, {
         showConfirm(what, async () => {
             if (editingId === id) resetForm();
             sync.commit({ del: [id] });
-            showToast('🗑️ Entry deleted');
+            showToast('Entry deleted');
             render();
         });
     }
@@ -1916,6 +1981,8 @@ const dbFirestore = initializeFirestore(app, {
     function render() {
         paintWelcome();
         updateStats();
+        renderGarage();
+        renderTopInsights();
         renderFilters();
         renderHistory();
         updateDataPage();
@@ -1929,7 +1996,7 @@ const dbFirestore = initializeFirestore(app, {
     function paintWelcome() {
         const isNew = vehicles.length === 0 && entries.length === 0;
         welcomeCard.classList.toggle('hidden', !isNew);
-        for (const id of ['#monthPulse', '#statsGrid', '#entryArea']) $(id).classList.toggle('hidden', isNew);
+        for (const id of ['#monthPulse', '#statsGrid']) $(id).classList.toggle('hidden', isNew);
         const isWaiting = accountKnown ? Boolean(currentUser) && !sync.isLive() : wasSignedIn();
         $('#welcomeText').textContent = isWaiting
             ? 'Checking your account for saved entries…'
@@ -1940,15 +2007,31 @@ const dbFirestore = initializeFirestore(app, {
     /** One average per fuel: kilometres per litre and per kilogram cannot be added up. */
     function paintAverages(completed) {
         const averages = FUELS.map((fuel) => {
-            const own = completed.filter(e => e.fuelType === fuel);
+            const own = completed.filter(e => e.fuelType === fuel && isTrusted(e));
             const sum = (field) => own.reduce((total, e) => total + (e[field] || 0), 0);
             return { fuel, value: sum('qty') > 0 ? sum('distanceDriven') / sum('qty') : 0 };
         }).filter(a => a.value > 0);
-        const size = averages.length > 1 ? 'text-xl' : 'text-3xl';
         statOverallAvg.innerHTML = averages.map(({ fuel, value }) => `<span class="flex items-baseline gap-xs">
-                <span class="${size} font-bold text-success">${value.toFixed(1)}</span>
-                <span class="text-xs font-semibold text-on-surface-variant">km/${fuelUnit(fuel)}${averages.length > 1 ? ` · ${fuel}` : ''}</span>
-            </span>`).join('') || '<span class="text-3xl font-bold text-success">—</span>';
+                <span class="reading">${value.toFixed(1)}</span>
+                <span class="hint">km/${fuelUnit(fuel)}${averages.length > 1 ? ` · ${fuel}` : ''}</span>
+            </span>`).join('') || '<span class="reading">—</span>';
+    }
+
+    const DRUMS = 6;
+    /** Whole kilometres on drums. They roll when a fill adds distance, not when the app opens. */
+    function paintOdometer(km) {
+        const digits = String(Math.round(km)).padStart(DRUMS, '0');
+        const lead = digits.length - String(Math.round(km)).length;
+        statTotalKm.setAttribute('role', 'img');
+        statTotalKm.setAttribute('aria-label', `${formatNumber(km)} kilometres`);
+        if (statTotalKm.children.length !== digits.length) {
+            const strip = [...'0123456789'].map(d => `<i>${d}</i>`).join('');
+            statTotalKm.innerHTML = [...digits].map(d => `<span class="drum" aria-hidden="true"><span style="--digit:${d}">${strip}</span></span>`).join('');
+        }
+        [...statTotalKm.children].forEach((drum, i) => {
+            drum.classList.toggle('is-idle', i < lead);
+            drum.firstElementChild.style.setProperty('--digit', digits[i]);
+        });
     }
 
     function updateStats() {
@@ -1965,7 +2048,7 @@ const dbFirestore = initializeFirestore(app, {
             .filter(e => e.date && e.date.startsWith(monthStr))
             .reduce((s, e) => s + e.spent, 0);
 
-        if (statTotalKm) statTotalKm.textContent      = formatNumber(totalKm);
+        paintOdometer(totalKm);
         if (statTotalEntries) statTotalEntries.textContent = entries.length;
         if (statTotalSpent) statTotalSpent.textContent   = formatNumber(totalSpent);
         paintAverages(completedEntries);
@@ -1992,79 +2075,41 @@ const dbFirestore = initializeFirestore(app, {
         const now   = new Date();
         const key   = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
         const label = monthLabel(key);
-        const months = buildMonthlySummary(entries, keyOf);
+        const months = buildMonthlySummary(entries, keyOf, isTrusted);
         const m    = months.find(x => x.key === key);
         // months are newest-first, so the first older key is the previous month
         // that actually has fills — skipping empty months is the honest compare.
         const prev = months.find(x => x.key < key);
 
-        const head = `<div class="flex items-center justify-between gap-md z-10">
-            <h2 class="label !font-sans">This Month · ${esc(label)}</h2>
-            <span class="icon text-outline-variant text-[20px]" data-icon="calendar_month" aria-hidden="true"></span>
-        </div>`;
-
+        const title = `<h2>${esc(label)}</h2>`;
         if (!m) {
-            monthPulse.innerHTML = `${head}
-                <p class="text-sm text-on-surface-variant z-10">No fills logged yet this month.${prev ? ` You spent <b class="text-money">₹${formatNumber(prev.spent)}</b> in ${esc(monthLabel(prev.key))}.` : ''}</p>`;
+            monthPulse.innerHTML = `${title}<p class="text-base">No fills logged yet this month.${prev ? ` You spent <b>₹${formatNumber(prev.spent)}</b> in ${esc(monthLabel(prev.key))}.` : ''}</p>`;
             return;
         }
 
         const costKm = monthCostPerKm(m);
         const est    = m.spentPending > 0 ? monthEstKm(m) : null;
+        const figure = (value, unit, caption) => `<div><dt>${caption}</dt><dd>${value}${unit ? ` <small>${unit}</small>` : ''}</dd></div>`;
+        const byToday = keyFigures(entries.filter(periodOfMonths(1, localToday()).before)).spent;
+        const more = m.spent - byToday;
 
-        const metric = (value, cls, unit, caption) => `<div class="flex flex-col gap-[2px]">
-            <span class="flex items-baseline gap-xs">
-                <span class="text-2xl font-bold ${cls}">${value}</span>
-                ${unit ? `<span class="text-xs font-semibold text-on-surface-variant">${unit}</span>` : ''}
-            </span>
-            <span class="label">${caption}</span>
+        monthPulse.innerHTML = `${title}<div class="cluster-body">
+            <div class="cluster-dial">${dial(moneyParts(m, est), { value: `₹${formatNumber(Math.round(m.spent))}`, caption: 'spent on fuel' })}</div>
+            <div class="cluster-side"><dl class="readouts">${figure(formatNumber(Math.round(m.km)), 'km', 'measured')}${figure(costKm !== null ? `₹${costKm.toFixed(2)}` : '—', '', 'per km')}${figure(m.entries, '', m.entries === 1 ? 'fill' : 'fills')}</dl>
+            ${m.doubtful ? '<p class="hint">Cost per km leaves out a tank that looks wrong</p>' : ''}
+            ${byToday > 0 && Math.abs(more) >= 1 ? `<p class="hint">₹${formatNumber(Math.abs(Math.round(more)))} ${more > 0 ? 'more' : 'less'} than by this day last month</p>` : ''}</div>
         </div>`;
+    }
 
-        const metrics = [
-            metric(`₹${formatNumber(m.spent)}`, 'text-money', '', 'spent'),
-            metric(formatNumber(m.km), 'text-success', 'km', 'measured'),
-            metric(costKm !== null ? `₹${costKm.toFixed(2)}` : '—', 'text-money', '/km', 'running cost'),
-            metric(String(m.entries), 'text-on-surface', m.entries === 1 ? 'fill' : 'fills', 'logged'),
-        ].join('');
-
-        const notes = [];
-        if (m.spentPending > 0) {
-            notes.push(`<span class="text-tertiary">₹${formatNumber(m.spentPending)} still in the tank${est !== null ? ` ≈ ${formatNumber(Math.round(est))} km not counted yet` : ' — distance not counted yet'}</span>`);
-        }
-        if (m.spentSupport > 0) {
-            notes.push(`<span class="text-on-surface-variant">₹${formatNumber(m.spentSupport)} additional fuel — cost only</span>`);
-        }
-        if (m.spentUnmeasured > 0) {
-            notes.push(`<span class="text-on-surface-variant">₹${formatNumber(m.spentUnmeasured)} with unknown distance</span>`);
-        }
-        if (prev) {
-            const pct = prev.spent > 0 ? ((m.spent - prev.spent) / prev.spent) * 100 : null;
-            if (pct !== null && Math.abs(pct) >= 1) {
-                const up = pct > 0;
-                notes.push(`<span class="${up ? 'text-error' : 'text-success'}">spend ${up ? 'up' : 'down'} ${Math.abs(pct).toFixed(0)}% vs ${esc(monthLabel(prev.key))}</span>`);
-            }
-        }
-
-        const chips = [...m.groups.values()].sort((a, b) => b.spent - a.spent).map(g => {
-            const unit = g.fuelType === 'CNG' ? 'kg' : 'L';
-            const mil  = groupMileage(g);
-            const tail = g.support
-                ? '<span class="text-on-surface-variant">additional</span>'
-                : (mil !== null ? `<span class="text-success font-semibold">${mil.toFixed(1)} km/${unit}</span>` : '<span class="text-tertiary">no avg yet</span>');
-            return `<span class="chip">
-                <span>${iconOf(g.sample)}</span>
-                <span class="text-on-surface font-semibold">${esc(nameOf(g.sample))}</span>
-                <span class="text-on-surface-variant">·</span>
-                <span class="text-money font-semibold">₹${formatNumber(g.spent)}</span>
-                <span class="text-on-surface-variant">·</span>
-                ${tail}
-            </span>`;
-        }).join('');
-
-        monthPulse.innerHTML = `${head}
-            <div class="flex flex-wrap items-end gap-x-xl gap-y-md z-10">${metrics}</div>
-            ${notes.length ? `<div class="flex flex-wrap gap-x-md gap-y-xs text-xs z-10">${notes.join('')}</div>` : ''}
-            ${chips ? `<div class="flex flex-wrap gap-xs z-10 pt-xs border-t border-dashed border-outline-variant">${chips}</div>` : ''}`;
+    /** What became of the money. Only the first part has kilometres to show for it. */
+    function moneyParts(m, est) {
+        const part = (name, color, value, note) => ({ name, value, note, text: `₹${formatNumber(Math.round(value))}`, color });
+        return [
+            part('Measured', '#3B82F6', m.spentCompleted),
+            part('Waiting for the next fill', '#F59E0B', m.spentPending, est !== null ? `about ${formatNumber(Math.round(est))} km expected` : 'not measured yet'),
+            part('Additional fuel', '#94A3B8', m.spentSupport, 'cost only'),
+            part('Distance unknown', '#F87171', m.spentUnmeasured, 'no reading at the next fill'),
+        ];
     }
 
     // ═══════════════════════════════════════════════════════
@@ -2084,13 +2129,13 @@ const dbFirestore = initializeFirestore(app, {
 
     // A tank's distance only exists once the next fill measures it, so a month
     // that ends mid-tank always looks shorter than it was. These helpers price
-    // that gap: how much money is still in the tank, and roughly how far it
+    // that gap: how much money is not measured yet, and roughly how far it
     // will carry you at that vehicle's own historical mileage.
     function lifetimeMileage(vehicleId, fuelType) {
         let km = 0, qty = 0;
         entries.forEach(e => {
             if (e.fuelType !== fuelType || keyOf(e) !== vehicleId) return;
-            if (e.status !== 'completed') return;
+            if (e.status !== 'completed' || !isTrusted(e)) return;
             km  += e.distanceDriven || 0;
             qty += e.qty || 0;
         });
@@ -2139,23 +2184,23 @@ const dbFirestore = initializeFirestore(app, {
             </td>
             <td class="py-sm px-sm text-right whitespace-nowrap font-semibold text-money">₹${formatNumber(g.spent)}</td>
             <td class="py-sm px-sm text-right whitespace-nowrap">${formatNumber(g.qty)} ${unit}</td>
-            <td class="py-sm px-sm text-right whitespace-nowrap font-semibold text-success">${g.km > 0 ? formatNumber(g.km) : '—'}</td>
-            <td class="py-sm px-sm text-right whitespace-nowrap font-semibold text-success">${mileage}</td>
+            <td class="py-sm px-sm text-right whitespace-nowrap font-semibold">${g.km > 0 ? formatNumber(g.km) : '—'}</td>
+            <td class="py-sm px-sm text-right whitespace-nowrap font-semibold">${mileage}</td>
             <td class="py-sm px-sm text-right whitespace-nowrap text-money">${costKm}</td>
             <td class="py-sm pl-sm text-right whitespace-nowrap text-tertiary">${inTank}</td>
         </tr>`;
     }
 
     function groupMileage(g) {
-        return g.qtyCompleted > 0 && g.km > 0 ? g.km / g.qtyCompleted : null;
+        return g.rated.qty > 0 && g.rated.km > 0 ? g.rated.km / g.rated.qty : null;
     }
 
     function groupCostPerKm(g) {
-        return g.km > 0 ? g.spentCompleted / g.km : null;
+        return g.rated.km > 0 ? g.rated.spent / g.rated.km : null;
     }
 
     function monthCostPerKm(m) {
-        return m.km > 0 ? m.spentCompleted / m.km : null;
+        return m.rated.km > 0 ? m.rated.spent / m.rated.km : null;
     }
 
     // Plain-language takeaways. Anything that cannot be computed honestly is
@@ -2164,14 +2209,18 @@ const dbFirestore = initializeFirestore(app, {
         const lines = [];
         const costKm = monthCostPerKm(m);
 
-        if (m.km > 0) {
-            lines.push(`Of the <b class="text-money">₹${formatNumber(m.spent)}</b> spent, <b class="text-money">₹${formatNumber(m.spentCompleted)}</b> has been measured over <b class="text-success">${formatNumber(m.km)} km</b> — <b class="text-money">₹${costKm.toFixed(2)} per km</b>.`);
+        if (costKm !== null && !m.doubtful) {
+            lines.push(`Of the <b class="text-money">₹${formatNumber(m.spent)}</b> spent, <b class="text-money">₹${formatNumber(m.spentCompleted)}</b> has been measured over <b class="text-on-surface">${formatNumber(m.km)} km</b> — <b class="text-money">₹${costKm.toFixed(2)} per km</b>.`);
+        }
+
+        if (m.doubtful) {
+            lines.push(`<b>${m.doubtful}</b> ${m.doubtful === 1 ? 'tank looks' : 'tanks look'} wrong. What you paid counts in the spend. Cost per km${costKm === null ? ' and mileage wait' : `, <b class="text-money">₹${costKm.toFixed(2)}</b>, and mileage are worked out without ${m.doubtful === 1 ? 'it' : 'them'}`}${costKm === null ? ' until you check the reading' : ''}.`);
         }
 
         if (m.spentSupport > 0) {
             lines.push(`<b class="text-money">₹${formatNumber(m.spentSupport)}</b> went into additional fuel. It counts in the spend and stays out of every mileage figure, because nobody knows how far it was driven on.`);
             for (const g of [...m.groups.values()].filter(x => x.support)) {
-                const cost = runningCost(fillsOf(g.key), e => e.date.startsWith(m.key));
+                const cost = runningCost(fillsOf(g.key), e => e.date.startsWith(m.key) && isTrusted(e));
                 if (!(cost?.extraSpent > 0)) continue;
                 lines.push(`${iconOf(g.sample)} <b>${esc(nameOf(g.sample))}</b> with its additional fuel: about <b class="text-money">₹${cost.combinedPerKm.toFixed(2)}/km</b> instead of ₹${cost.perKm.toFixed(2)} (estimate).`);
             }
@@ -2184,8 +2233,8 @@ const dbFirestore = initializeFirestore(app, {
         if (m.spentPending > 0) {
             const est = monthEstKm(m);
             lines.push(est !== null
-                ? `<b class="text-money">₹${formatNumber(m.spentPending)}</b> is still in the tank. At your usual mileage that is about <b class="text-tertiary">${formatNumber(Math.round(est))} km</b> not counted yet, so the month is closer to <b class="text-tertiary">~${formatNumber(Math.round(m.km + est))} km</b>.`
-                : `<b class="text-money">₹${formatNumber(m.spentPending)}</b> is still in the tank and has no mileage history yet, so its distance is missing from this month.`);
+                ? `<b class="text-money">₹${formatNumber(m.spentPending)}</b> is waiting for the next fill. At your usual mileage it gives about <b class="text-tertiary">${formatNumber(Math.round(est))} km</b> not counted yet, so the month is closer to <b class="text-tertiary">~${formatNumber(Math.round(m.km + est))} km</b>.`
+                : `<b class="text-money">₹${formatNumber(m.spentPending)}</b> is waiting for the next fill and has no mileage history yet, so its distance is missing from this month.`);
         }
 
         const measured = [...m.groups.values()].filter(g => groupMileage(g) !== null);
@@ -2195,7 +2244,7 @@ const dbFirestore = initializeFirestore(app, {
                 const same = measured.filter(g => fuelUnit(g.fuelType) === unit);
                 if (same.length < 2 && measured.length > 1) continue;
                 const best = same.reduce((a, b) => (groupMileage(b) > groupMileage(a) ? b : a));
-                lines.push(`${iconOf(best.sample)} <b>${esc(nameOf(best.sample))} · ${esc(best.fuelType)}</b> ${same.length > 1 ? 'gave the best mileage' : 'gave'}: <b class="text-success">${groupMileage(best).toFixed(2)} km/${unit}</b> at <b class="text-money">₹${groupCostPerKm(best).toFixed(2)}/km</b>.`);
+                lines.push(`${iconOf(best.sample)} <b>${esc(nameOf(best.sample))} · ${esc(best.fuelType)}</b> ${same.length > 1 ? 'gave the best mileage' : 'gave'}: <b class="text-on-surface">${groupMileage(best).toFixed(2)} km/${unit}</b> at <b class="text-money">₹${groupCostPerKm(best).toFixed(2)}/km</b>.`);
             }
 
             if (measured.length > 1) {
@@ -2224,21 +2273,21 @@ const dbFirestore = initializeFirestore(app, {
         const costKm = monthCostPerKm(m);
         const est    = m.spentPending > 0 ? monthEstKm(m) : null;
         const rows = [...m.groups.values()].sort((a, b) => b.spent - a.spent).map(summaryRow).join('');
-        const takeaways = monthTakeaways(m, prev)
-            .map(t => `<li class="flex gap-sm"><span class="text-primary">▪</span><span>${t}</span></li>`)
+        const lines = monthTakeaways(m, prev)
+            .map(t => `<li class="flex gap-sm"><span aria-hidden="true">·</span><span>${t}</span></li>`)
             .join('');
 
         return `<details class="month-block card" ${open ? 'open' : ''}>
-            <summary class="cursor-pointer list-none px-md py-md flex flex-col gap-xs hover:bg-surface-container transition-colors">
+            <summary class="cursor-pointer list-none px-md py-md flex flex-col gap-xs">
                 <span class="flex items-center justify-between gap-md">
                     <span class="flex items-center gap-sm min-w-0">
-                        <span class="icon text-[20px] text-primary month-chevron" data-icon="expand_more" aria-hidden="true"></span>
-                        <span class="font-bold text-on-surface truncate">${esc(monthLabel(m.key))}</span>
+                        <span class="icon text-[24px] month-chevron" data-icon="expand_more" aria-hidden="true"></span>
+                        <span class="month-name truncate">${esc(monthLabel(m.key))}</span>
                     </span>
-                    <span class="text-base font-bold text-money whitespace-nowrap">₹${formatNumber(m.spent)} spent</span>
+                    <span class="month-name whitespace-nowrap">₹${formatNumber(m.spent)}</span>
                 </span>
                 <span class="flex flex-wrap items-center gap-x-md gap-y-xs text-xs text-on-surface-variant pl-[28px]">
-                    <span><b class="text-success">${formatNumber(m.km)}</b> km measured</span>
+                    <span><b class="text-on-surface">${formatNumber(m.km)}</b> km measured</span>
                     <span><b class="text-money">${costKm !== null ? '₹' + costKm.toFixed(2) : '—'}</b> /km</span>
                     <span><b class="text-on-surface">${m.entries}</b> fill${m.entries === 1 ? '' : 's'}</span>
                 </span>
@@ -2246,11 +2295,13 @@ const dbFirestore = initializeFirestore(app, {
                     ₹${formatNumber(m.spentSupport)} of that is additional fuel — cost only, kept out of the average
                 </span>` : ''}
                 ${m.spentPending > 0 ? `<span class="text-xs text-tertiary pl-[28px] leading-snug">
-                    ₹${formatNumber(m.spentPending)} still in the tank${est !== null ? ` ≈ ${formatNumber(Math.round(est))} km not counted yet (month ≈ ${formatNumber(Math.round(m.km + est))} km)` : ' — distance not counted yet'}
+                    ₹${formatNumber(m.spentPending)} waiting for the next fill${est !== null ? ` ≈ ${formatNumber(Math.round(est))} km not counted yet (month ≈ ${formatNumber(Math.round(m.km + est))} km)` : ' — distance not counted yet'}
                 </span>` : ''}
             </summary>
-            <div class="px-md pb-md flex flex-col gap-md">
-                ${takeaways ? `<ul class="flex flex-col gap-xs text-sm text-on-surface-variant">${takeaways}</ul>` : ''}
+            <div class="px-md pt-sm pb-md flex flex-col gap-md">
+                <div class="month-cards road"></div>
+                <details class="fold"><summary>Summary of this month</summary><div class="flex flex-col gap-md pb-sm">
+                ${lines ? `<ul class="flex flex-col gap-xs text-sm">${lines}</ul>` : ''}
                 <div class="overflow-x-auto">
                     <table class="w-full text-sm text-on-surface-variant">
                         <thead>
@@ -2261,16 +2312,13 @@ const dbFirestore = initializeFirestore(app, {
                                 <th class="text-right font-bold pb-xs px-sm">Km measured</th>
                                 <th class="text-right font-bold pb-xs px-sm">Avg</th>
                                 <th class="text-right font-bold pb-xs px-sm">₹/km</th>
-                                <th class="text-right font-bold pb-xs pl-sm">Still in tank</th>
+                                <th class="text-right font-bold pb-xs pl-sm">Not measured yet</th>
                             </tr>
                         </thead>
                         <tbody>${rows}</tbody>
                     </table>
                 </div>
-                <div class="flex flex-col gap-sm">
-                    <span class="label">Fills this month</span>
-                    <div class="month-cards grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-md lg:gap-lg auto-rows-max w-full"></div>
-                </div>
+                </div></details>
             </div>
         </details>`;
     }
@@ -2293,7 +2341,7 @@ const dbFirestore = initializeFirestore(app, {
         const price  = entry.price ? `₹${entry.price.toFixed(2)}/${unit}` : '—';
 
         row.innerHTML = `
-            <span class="icon text-[18px] text-on-surface-variant" data-icon="local_gas_station" aria-hidden="true"></span>
+            <span class="road-dot"><span class="icon" data-icon="local_gas_station" aria-hidden="true"></span></span>
             <span class="flex flex-col min-w-0 flex-1 gap-[1px]">
                 <span class="text-sm text-on-surface break-words">
                     <b>Additional ${esc(entry.fuelType)}</b>
@@ -2301,8 +2349,7 @@ const dbFirestore = initializeFirestore(app, {
                 </span>
                 <span class="hint">${amount} at ${price} · cost only, no mileage</span>
             </span>
-            <span class="text-base font-bold text-on-surface whitespace-nowrap">₹${formatNumber(entry.spent)}</span>
-            <span class="icon text-[16px] text-on-surface-variant" data-icon="edit" aria-hidden="true"></span>`;
+            <span class="stop-spent">₹${formatNumber(entry.spent)}</span>`;
 
         const open = () => startEdit(entry.id);
         row.addEventListener('click', open);
@@ -2320,59 +2367,36 @@ const dbFirestore = initializeFirestore(app, {
             if (entry.status === 'support') return buildSupportStrip(entry, index);
 
             const clone = cardTemplate.content.cloneNode(true);
-            const card = clone.querySelector('.card');
+            const put = (name, text) => { clone.querySelector(`.log-${name}`).textContent = text; };
+            const stop = clone.querySelector('.stop');
+            const isMeasured = entry.status === 'completed';
+            const isPending = entry.status === 'pending';
+            stop.classList.add(`is-${entry.status}`);
 
-            // Populate data
-            clone.querySelector('.log-date').textContent = formatDatePretty(entry.date);
-            clone.querySelector('.log-time').textContent = entry.date;
-            clone.querySelector('.log-spent').textContent = formatNumber(entry.spent);
-            clone.querySelector('.log-price').textContent = entry.price ? entry.price.toFixed(2) : '—';
-            clone.querySelector('.log-price-unit').textContent = `/${fuelUnit(entry.fuelType)}`;
-            clone.querySelector('.log-fuel-badge').textContent = entry.fuelType;
+            put('date', formatDatePretty(entry.date));
+            put('spent', formatNumber(entry.spent));
+            put('price', entry.price ? entry.price.toFixed(2) : '—');
+            put('price-unit', `/${fuelUnit(entry.fuelType)}`);
+            put('fuel-badge', entry.fuelType);
             clone.querySelector('.log-vehicle-badge').innerHTML = `${iconOf(entry)} ${esc(nameOf(entry))}`;
 
-            const isPending = entry.status === 'pending';
-            const kmEl = clone.querySelector('.log-km');
-            const costEl = clone.querySelector('.log-cost-km');
-            const mileageEl = clone.querySelector('.log-mileage');
-            const statusBadge = clone.querySelector('.log-status-badge');
-            const mileageBadge = clone.querySelector('.log-mileage-badge');
+            put('km', isMeasured ? formatNumber(entry.distanceDriven) : isPending ? 'Now' : '?');
+            clone.querySelector('.log-km-unit').classList.toggle('hidden', isPending);
+            put('mileage', isMeasured && entry.mileage ? `${entry.mileage} ${entry.unit || 'km/L'}` : '');
+            put('cost-km', isMeasured && entry.costPerKm ? `₹${entry.costPerKm.toFixed(2)}/km` : isPending && odometerOf(entry) ? `Odometer ${formatNumber(odometerOf(entry))}` : '');
+            const status = clone.querySelector('.log-status-badge');
+            status.textContent = isMeasured ? 'Completed' : isPending ? 'Waiting for the next fill' : 'Distance unknown';
+            status.classList.add(isMeasured ? 'completed' : isPending ? 'pending' : 'unknown');
 
-            if (isPending) {
-                kmEl.textContent = odometerOf(entry)
-                    ? `Odo ${formatNumber(odometerOf(entry))}`
-                    : 'Pending';
-                kmEl.classList.add('text-sm', 'italic', 'text-on-surface-variant');
-                kmEl.classList.remove('text-xl', 'text-on-surface');
-                clone.querySelector('.log-km-unit')?.remove(); // if exists
-                
-                costEl.textContent = 'Pending';
-                
-                mileageEl.textContent = 'Pending';
-                
-                statusBadge.textContent = 'Active Cycle';
-                statusBadge.classList.remove('completed', 'rotated-1');
-                statusBadge.classList.add('pending', 'rotated-2');
-                
-                mileageBadge.classList.add('opacity-50');
-            } else if (entry.status === 'unmeasured') {
-                kmEl.textContent = 'Unknown';
-                kmEl.classList.add('text-sm', 'italic', 'text-on-surface-variant');
-                kmEl.classList.remove('text-xl', 'text-on-surface');
-                costEl.textContent = '—';
-                mileageEl.textContent = 'No distance';
-                statusBadge.textContent = 'Not Measured';
-                mileageBadge.classList.add('opacity-50');
-            } else {
-                kmEl.textContent = formatNumber(entry.distanceDriven);
-                costEl.textContent = entry.costPerKm ? entry.costPerKm.toFixed(2) : '—';
-                mileageEl.textContent = `${entry.mileage || '—'} ${entry.unit || 'km/L'}`;
-                
-                statusBadge.textContent = 'Completed';
-                statusBadge.classList.remove('pending', 'rotated-2');
-                statusBadge.classList.add('completed', 'rotated-1');
-                
-                mileageBadge.classList.remove('opacity-50');
+            const odd = doubtful.get(entry.id);
+            const closer = closerOf(entry.id);
+            if (odd) {
+                stop.classList.add('is-odd');
+                status.textContent = 'Looks wrong';
+                status.classList.replace('completed', 'unknown');
+                status.insertAdjacentHTML('afterend', `<span class="w-full hint">Usual is about ${odd.usual.toFixed(1)} ${odd.unit}. Left out of your averages.</span>${reviewHtml((odd.closer || entry).id, odd.closer ? entry.distanceDriven : undefined)}`);
+            } else if (isMeasured && isConfirmed(entry, closer)) {
+                status.insertAdjacentHTML('afterend', `<span class="hint">Confirmed by you <button type="button" class="link" data-unconfirm="${esc(closer.id)}">Undo</button></span>`);
             }
 
             // Edit handler
@@ -2399,42 +2423,261 @@ const dbFirestore = initializeFirestore(app, {
         $('#emptyAddIcon').dataset.icon = isHidden ? 'close' : 'add_circle';
     }
 
-    const isFiltering = () => activeFilter !== 'All' || historySearch.value.trim() !== '';
+    const isFiltering = () => Boolean(filters.vehicle || filters.fuel || historySearch.value.trim() || shownFills().length < entries.length);
 
-    /** The fills History shows now, latest first. The filtered export is exactly these. */
+    /** The fills of the chosen vehicle and fuel, whatever their date. */
+    const chosenFills = () => entries.filter(e => (!filters.vehicle || keyOf(e) === filters.vehicle) && (!filters.fuel || e.fuelType === filters.fuel));
+
+    /** The fills Insights lists now, latest first. The filtered export is exactly these. */
     function shownFills() {
-        const searchTerm = historySearch ? historySearch.value.toLowerCase().trim() : '';
-
-        let filtered = [...entries];
-
-        // Apply filter
-        if (activeFilter !== 'All') {
-            filtered = filtered.filter(e =>
-                `fuel:${e.fuelType}` === activeFilter || `vehicle:${keyOf(e)}` === activeFilter
-            );
-        }
-
-        // Apply search
-        if (searchTerm) {
-            filtered = filtered.filter(e =>
-                e.fuelType.toLowerCase().includes(searchTerm) ||
-                nameOf(e).toLowerCase().includes(searchTerm) ||
-                e.date.includes(searchTerm) ||
-                String(e.km).includes(searchTerm) ||
-                String(e.spent).includes(searchTerm)
-            );
-        }
-
-        // Sort latest first
-        filtered.sort((a, b) => {
-            const dc = b.date.localeCompare(a.date);
-            return dc !== 0 ? dc : b.createdAt - a.createdAt;
-        });
-        return filtered;
+        const searchTerm = historySearch.value.toLowerCase().trim();
+        const inPeriod = chosenFills().filter(periodOfMonths(periodMonths, localToday()).now);
+        const found = !searchTerm ? inPeriod : inPeriod.filter(e =>
+            e.fuelType.toLowerCase().includes(searchTerm) ||
+            nameOf(e).toLowerCase().includes(searchTerm) ||
+            e.date.includes(searchTerm) ||
+            String(e.km).includes(searchTerm) ||
+            String(e.spent).includes(searchTerm));
+        return found.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt);
     }
 
+    // ─── Insights: takeaways and charts for the fills chosen ───
+    const SERIES_COLORS = 4;
+    const LINE_POINTS = 12;
+    const isRupees = (n) => `₹${formatNumber(Math.round(n))}`;
+    const compact = (n) => (n >= 10000 ? `${+(n / 1000).toFixed(1)}K` : formatNumber(Math.round(n)));
+    const shortDate = (at) => (at.length === 4 ? at : new Date(`${at}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'short' }));
+    const periodText = () => ({ 0: 'since the first fill', 1: 'this month' }[periodMonths] || `the last ${periodMonths} months`);
+
+    /** A vehicle keeps its colour whatever is filtered. Beyond the fourth they share one. */
+    function seriesOf(vehicleId) {
+        const at = knownVehicles().findIndex(v => v.id === vehicleId);
+        return at >= 0 && at < SERIES_COLORS ? { id: vehicleId, color: `var(--series-${at + 1})` } : { id: 'other', color: 'var(--series-other)' };
+    }
+
+    /** By vehicle; when only one is shown, by its fuels. */
+    function chartSplit(fills) {
+        const isOne = new Set(fills.map(keyOf)).size < 2;
+        const colorOf = (id) => (isOne ? `var(--series-${FUELS.indexOf(id) + 1})` : id === 'other' ? 'var(--series-other)' : seriesOf(id).color);
+        const nameFor = (id) => (isOne ? id : id === 'other' ? 'Other vehicles' : findVehicle(id)?.name || id);
+        return {
+            by: isOne ? 'fuel' : 'vehicle',
+            keyOf: isOne ? (e) => e.fuelType : (e) => seriesOf(keyOf(e)).id,
+            part: (show) => ({ key, value, share }) => ({ name: nameFor(key), color: colorOf(key), value, share, text: show(value) }),
+        };
+    }
+
+    const chartCard = (title, about, body, isWide = false) => `<section class="card chart ${isWide ? 'is-wide' : ''}"><h3>${title}</h3>${about ? `<p class="hint">${about}</p>` : ''}${body}</section>`;
+    const inlineLegend = (parts) => `<ul class="legend legend-inline">${parts.map(p => `<li><span class="key" style="background:${p.color}" aria-hidden="true"></span>${esc(p.name)}</li>`).join('')}</ul>`;
+
+    const reviewHtml = (fillId, km) => `<p class="review"><button type="button" class="btn btn-quiet" data-open-fill="${esc(fillId)}">Review the entry</button>
+            ${km === undefined ? '' : `<button type="button" class="link" data-confirm-fill="${esc(fillId)}" data-km="${km}">It is correct</button>`}</p>`;
+    const takeawayHtml = (t) => takeaway(t, t.fillId ? reviewHtml(t.fillId, t.confirmKm) : '');
+
+    /** Change against the period before. Only cost and mileage are good or bad; the rest just is. */
+    function changeHtml(now, before, better) {
+        if (!(before > 0) || now === null) return '';
+        const change = now / before - 1;
+        if (Math.abs(change) < 0.01) return '<span class="change">no change</span>';
+        const tone = !better ? '' : (change > 0) === (better === 'up') ? 'is-good' : 'is-bad';
+        return `<span class="change ${tone}"><span class="icon" data-icon="${change > 0 ? 'arrow_up' : 'arrow_down'}" aria-hidden="true"></span>${Math.abs(change * 100).toFixed(0)}%</span>`;
+    }
+
+    function figuresHtml(all, now, before) {
+        const odd = doubtful;
+        const [is, was] = [keyFigures(now, odd), keyFigures(before, odd)];
+        const isFull = hasFullPeriodBefore(all, periodMonths, localToday());
+        const steps = timeline(all, localToday(), Math.max(periodMonths, 6)).map(b => keyFigures(b.fills, odd));
+        const tile = (label, value, unit, change, trend) => `<div class="figure"><dt>${label}</dt><dd><span class="reading">${value}</span>${unit ? ` <small>${unit}</small>` : ''}${change}</dd>${spark(trend)}</div>`;
+        const mileage = is.mileage.map((m) => {
+            const old = was.mileage.find(o => o.fuel === m.fuel)?.value;
+            return tile(`${esc(m.fuel)} mileage`, m.value.toFixed(1), m.unit, isOneSeries(now, before, keyOf, m.fuel) ? changeHtml(m.value, old, 'up') : '', steps.map(s => s.mileage.find(o => o.fuel === m.fuel)?.value ?? null));
+        });
+        const wrong = now.filter(e => odd.has(e.id)).length;
+        const notes = [
+            periodMonths && before.length && `Arrows compare with the ${periodMonths === 1 ? 'same days of last month' : `${periodMonths} months before, up to the same day`}.`,
+            periodMonths && before.length && !isFull && 'Your log began during that time, so spending and distance are not compared.',
+            periodMonths && before.length && !isOneSeries(now, before, keyOf) && 'Choose one vehicle to compare its cost and mileage.',
+            wrong && `${wrong} ${wrong === 1 ? 'tank that looks wrong is' : 'tanks that look wrong are'} left out of cost per km and mileage.`,
+        ].filter(Boolean);
+        return `<dl class="card figures">
+            ${tile('Spent', isRupees(is.spent), '', isFull ? changeHtml(is.spent, was.spent) : '', steps.map(s => s.spent))}
+            ${tile('Distance measured', formatNumber(Math.round(is.km)), 'km', isFull ? changeHtml(is.km, was.km) : '', steps.map(s => s.km))}
+            ${tile('Running cost', is.perKm === null ? '—' : `₹${is.perKm.toFixed(2)}`, 'per km', isOneSeries(now, before, keyOf) ? changeHtml(is.perKm, was.perKm, 'down') : '', steps.map(s => s.perKm))}
+            ${mileage.join('')}
+        </dl>${notes.length ? `<details class="why"><summary>How these are compared</summary><p>${notes.join(' ')}</p></details>` : ''}`;
+    }
+
+    function takeawaysHtml(fills, limit = Infinity) {
+        const list = takeaways(fills, { keyOf, nameOf, today: localToday(), months: periodMonths, closerOf }).slice(0, limit);
+        if (!list.length) return '<p class="card text-sm">Nothing to conclude yet. Trends need at least three measured tanks in this period and three in the one before. A longer period may already have them.</p>';
+        return `<ul class="takeaways">${list.map(takeawayHtml).join('')}</ul>`;
+    }
+
+    /** The same change in cost, taken apart. */
+    function driversHtml(all, now, before) {
+        const d = hasFullPeriodBefore(all, periodMonths, localToday()) && costDrivers(now.filter(isTrusted), before.filter(isTrusted), keyOf);
+        if (!d || Math.abs(d.change) < 1) return '';
+        const row = (name, value, isJudged) => ({
+            name, value, tone: !isJudged ? 'plain' : value > 0 ? 'bad' : 'good', text: `${value > 0 ? '+' : '−'}₹${formatNumber(Math.abs(Math.round(value)))}`,
+            detail: `${name}: ${value > 0 ? 'added' : 'saved'} ${isRupees(Math.abs(value))}`,
+        });
+        const rows = [row('Distance driven', d.distance), row('Fuel price', d.price, true), row('Mileage', d.mileage, true), row('Other vehicles', d.other)].filter(r => Math.abs(r.value) >= 1);
+        return chartCard('Why the cost changed', `Measured driving cost <b>${isRupees(d.is)}</b>, against <b>${isRupees(d.was)}</b> in the period before`, balance(rows));
+    }
+
+    const MEASURES = { spent: ['Spent', 'spent', isRupees, true], km: ['Distance', 'distanceDriven', (n) => `${formatNumber(Math.round(n))} km`, true], perKm: ['Cost per km', 'perKm', (n) => `₹${n.toFixed(2)}`, false] };
+
+    function trendHtml(all) {
+        const [, field, show, isSplit] = MEASURES[trendMeasure];
+        const split = chartSplit(all);
+        const steps = timeline(all, localToday(), periodMonths === 1 ? 6 : periodMonths);
+        const counted = (fills) => (field === 'distanceDriven' ? fills.filter(e => e.status === 'completed') : fills);
+        const months = steps.map(({ at, fills }) => {
+            const title = at.length === 4 ? at : monthLabel(at);
+            if (!isSplit) {
+                const value = keyFigures(fills, doubtful).perKm || 0;
+                return { label: shortDate(at), title, total: value, text: value ? show(value) : 'not measured', parts: value ? [{ name: '', color: 'var(--series-1)', value, text: '' }] : [] };
+            }
+            const parts = sharesOf(counted(fills), split.keyOf, field).map(split.part(show));
+            const total = parts.reduce((sum, p) => sum + p.value, 0);
+            return { label: shortDate(at), title, total, text: show(total), parts };
+        });
+        const buttons = Object.entries(MEASURES).map(([id, [name]]) => `<button type="button" class="${id === trendMeasure ? 'active' : ''}" aria-pressed="${id === trendMeasure}" data-measure="${id}">${name}</button>`).join('');
+        const shares = sharesOf(all, split.keyOf).map(split.part(show));
+        const format = trendMeasure === 'perKm' ? (n) => `₹${+n.toFixed(2)}` : trendMeasure === 'spent' ? (n) => `₹${compact(n)}` : compact;
+        const note = trendMeasure === 'spent' ? 'Every fill, in the month it was bought' : 'Measured tanks, in the month the fuel was bought';
+        return chartCard(steps[0].at.length === 4 ? 'Year by year' : 'Month by month', note, `<div class="segments">${buttons}</div>
+            ${months.some(m => m.total > 0) ? columns(months, { format }) : '<p class="text-sm">Nothing measured in this period.</p>'}${isSplit && shares.length > 1 ? inlineLegend(shares) : ''}`);
+    }
+
+    function shareHtml(now) {
+        const split = chartSplit(now);
+        const shares = sharesOf(now, split.keyOf).map(split.part(isRupees));
+        if (shares.length < 2) return '';
+        return chartCard('Where the money went', `By ${split.by}, ${periodText()}`, donut(shares, { total: `₹${compact(keyFigures(now).spent)}`, caption: 'spent' }));
+    }
+
+    function comparisonHtml(now, isWide) {
+        const list = compareVehicles(now, keyOf, doubtful);
+        if (list.length < 2) return '';
+        const most = Math.max(...list.map(v => v.perKm || 0));
+        return chartCard('Vehicles side by side', 'Cost of one kilometre on the main fuel', `<ul class="versus">${list.map(v => `<li style="--paint:${seriesOf(v.key).color}">
+                <span class="versus-art">${vehicleArt(findVehicle(v.key)?.type)}</span>
+                <div><p><b>${esc(nameOf(v.sample))}</b><b>${v.perKm ? `₹${v.perKm.toFixed(2)}` : 'not measured'}</b></p>
+                <span class="versus-bar"><i style="width:${v.perKm ? (v.perKm / most * 100).toFixed(1) : 0}%"></i></span>
+                <p class="hint"><span>${v.mileage.map(m => `${m.value.toFixed(1)} ${m.unit}`).join(', ') || '—'}</span><span>${formatNumber(Math.round(v.km))} km, ${isRupees(v.spent)}</span></p></div></li>`).join('')}</ul>`, isWide);
+    }
+
+    function mileageCharts(all, inPeriod) {
+        const list = mileageSeries(all, keyOf, closerOf).map(s => ({ ...s, points: s.points.filter(p => inPeriod(p)).slice(-LINE_POINTS) })).filter(s => s.points.length > 1);
+        if (!list.length) return '';
+        const levels = new Set(list.flatMap(s => s.points.map(p => p.level)));
+        const charts = list.map((s) => {
+            const points = s.points.map(p => ({ ...p, title: `${formatDatePretty(p.date)}, ${formatNumber(p.km)} km` }));
+            return chartCard(`${iconOf(s.sample)} ${esc(nameOf(s.sample))}`, `${esc(s.fuel)}, <b>${s.average.toFixed(1)} ${s.unit}</b> on average over all its tanks`,
+                mileageLine(points, { average: s.average, unit: s.unit, first: formatDatePretty(points[0].date), last: formatDatePretty(points.at(-1).date) }));
+        }).join('');
+        return `<div class="flex flex-col gap-xs pt-lg"><h2 class="text-2xl">Mileage, tank by tank</h2>
+            <p class="hint">One tank swings with how full it was at each fill. Several on the same side of the line mean something.</p>${levelLegend(levels)}</div>
+            <div class="chart-grid is-even">${charts}</div>`;
+    }
+
+    function completenessHtml(all, now) {
+        const { quality, unknown, finished } = keyFigures(now);
+        const waiting = pendingTanks(all, keyOf, closerOf);
+        const tanks = waiting.map(({ fill, km }) => `<li><span>${iconOf(fill)} ${esc(nameOf(fill))}<small>${isRupees(fill.spent)} of ${esc(fill.fuelType)}, ${esc(formatDatePretty(fill.date))}</small></span><b>${km ? `~${formatNumber(Math.round(km))} km` : 'no history yet'}</b></li>`).join('');
+        const tone = quality === null || quality >= 0.9 ? 'good' : 'watch';
+        const score = quality === null ? '' : `<div class="flex flex-col gap-xs"><p class="flex items-baseline justify-between"><span>Tanks with a distance</span><b class="reading">${Math.round(quality * 100)}%</b></p>${meter(quality, tone)}
+            <p class="hint">${unknown ? `${unknown} of ${finished} have none, so they are left out of mileage and cost per km.` : `All ${finished} count towards mileage and cost per km.`}</p></div>`;
+        if (!score && !tanks) return '';
+        return chartCard('How complete this is', '', `<div class="completeness">${score}${tanks ? `<div><p><b>Waiting for the next fill</b></p><p class="hint">Bought and not measured yet. The distance is an estimate from each vehicle's own average, not a fuel gauge.</p><ul class="waiting">${tanks}</ul></div>` : ''}</div>`, true);
+    }
+
+    function renderInsights() {
+        const all = chosenFills();
+        const period = periodOfMonths(periodMonths, localToday());
+        const [now, before] = [all.filter(period.now), all.filter(period.before)];
+        const drivers = driversHtml(all, now, before);
+        $('#insights').innerHTML = now.length ? `${figuresHtml(all, now, before)}
+            <h2 class="text-2xl">What stands out</h2>${takeawaysHtml(all)}
+            <div class="chart-grid pt-md">${trendHtml(all)}${shareHtml(now)}${drivers}${comparisonHtml(now, !drivers)}${completenessHtml(all, now)}</div>
+            ${mileageCharts(all, period.now)}` : '';
+    }
+
+    /** Only ever on request: notes on the fill with the reading that this distance is right. */
+    function setConfirmed(fillId, km) {
+        const row = store.rows().find(r => r.id === fillId);
+        if (!row) { showToast('This fill is no longer here'); return; }
+        const { confirmedKm: _, ...rest } = row;
+        try {
+            sync.commit({ set: [{ ...rest, ...(km !== undefined && { confirmedKm: km }), updatedAt: nextStamp(row) }] });
+            render();
+            showToast(km === undefined ? 'The reading is checked again' : 'Kept as correct. It counts in your averages');
+        } catch (err) {
+            console.error('Reading not confirmed:', err);
+            deriveEntries(store.rows());
+            render();
+            showToast('Not saved: storage is full');
+        }
+    }
+
+    function askConfirmReading(fillId, km) {
+        showConfirm(`Is ${formatNumber(km)} km right? Nothing in your entry changes. The tank counts in mileage and cost per km again.`,
+            () => setConfirmed(fillId, km), { yes: 'Yes, it is right', no: 'Go back', destructive: false });
+    }
+
+    function onInsightClick(e) {
+        const fill = e.target.closest('[data-open-fill]');
+        const measure = e.target.closest('[data-measure]');
+        const sure = e.target.closest('[data-confirm-fill]');
+        if (fill) startEdit(fill.dataset.openFill);
+        if (sure) askConfirmReading(sure.dataset.confirmFill, Number(sure.dataset.km));
+        if (!measure) return;
+        trendMeasure = measure.dataset.measure;
+        renderInsights();
+        $(`[data-measure="${trendMeasure}"]`).focus({ preventScroll: true });
+    }
+
+    // ─── Overview: vehicles and the first takeaways ───
+    function renderGarage() {
+        $('#garage').classList.toggle('hidden', !vehicles.length);
+        $('#garageList').innerHTML = vehicles.map((v) => {
+            const fills = fillsOf(v.id);
+            const [main] = mileageSeries(fills, keyOf, closerOf).sort((a, b) => b.points.length - a.points.length);
+            const { perKm } = keyFigures(fills, doubtful);
+            const last = fills.reduce((a, b) => (!a || b.date > a.date ? b : a), null);
+            return `<article class="vehicle-card" style="--paint:${seriesOf(v.id).color}">
+                <button type="button" class="vehicle-open" data-open-vehicle="${esc(v.id)}">
+                    ${vehicleArt(v.type)}
+                    <span class="vehicle-name">${esc(v.name)}</span>
+                    <span class="hint">${last ? `Last fill ${esc(formatDatePretty(last.date))}` : 'No fills yet'}</span>
+                </button>
+                <dl><div><dt>${main ? main.unit : 'mileage'}</dt><dd>${main ? main.average.toFixed(1) : '—'}</dd></div><div><dt>per km</dt><dd>${perKm ? `₹${perKm.toFixed(2)}` : '—'}</dd></div></dl>
+                ${main ? spark(main.points.slice(-LINE_POINTS).map(p => p.mileage)) : ''}
+                <button type="button" class="btn btn-quiet w-full" data-log-for="${esc(v.id)}">Log fill</button>
+            </article>`;
+        }).join('');
+    }
+
+    function renderTopInsights() {
+        const list = takeaways(entries, { keyOf, nameOf, today: localToday(), months: 0, closerOf }).slice(0, 2);
+        $('#topInsights').classList.toggle('hidden', !list.length);
+        $('#topInsightsList').innerHTML = `<ul class="takeaways">${list.map(takeawayHtml).join('')}</ul>`;
+    }
+
+    /** From a vehicle straight into its next fill. */
+    function startFill(vehicleId) {
+        if (editingId) resetForm();
+        const radio = [...$$('input[name="vehicleType"]')].find(r => r.value === vehicleId);
+        if (radio && !radio.checked) radio.click();
+        navigate('log');
+    }
     function renderHistory() {
         const filtered = shownFills();
+        renderInsights();
+        const isPart = filtered.length < entries.length;
+        $('#logScope').innerHTML = isPart ? `${filtered.length} of ${entries.length} shown <button type="button" class="link">Show all</button>` : '';
         $('#exportFilteredBtn').classList.toggle('hidden', !isFiltering() || !filtered.length);
         $('#exportFilteredText').textContent = `Export ${filtered.length} Filtered ${filtered.length === 1 ? 'Record' : 'Records'} (CSV)`;
 
@@ -2456,7 +2699,7 @@ const dbFirestore = initializeFirestore(app, {
         // collapsing a month hides its cards too. Nothing floats loose.
         historyList.innerHTML = '';
 
-        const months = buildMonthlySummary(filtered, keyOf);
+        const months = buildMonthlySummary(filtered, keyOf, isTrusted);
         const undated = filtered.filter(e => !(e.date || '').slice(0, 7));
 
         months.forEach((m, i) => {
@@ -2474,7 +2717,7 @@ const dbFirestore = initializeFirestore(app, {
 
         if (undated.length > 0) {
             const loose = document.createElement('div');
-            loose.className = 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-md lg:gap-lg auto-rows-max w-full';
+            loose.className = 'card road';
             undated.forEach((entry, idx) => loose.appendChild(buildEntryCard(entry, idx)));
             historyList.appendChild(loose);
         }
@@ -2601,7 +2844,7 @@ const dbFirestore = initializeFirestore(app, {
             });
             downloadBlob(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }), `fuel-tracker-backup-${localToday()}.json`);
             const upToDate = !currentUser || (complete && sync.isLive());
-            showToast(upToDate ? `📥 Backup: ${countText(backup)}` : 'Backup has this device\'s copy only: account not reachable');
+            showToast(upToDate ? `Backup: ${countText(backup)}` : 'Backup has this device\'s copy only: account not reachable');
         } catch (err) {
             console.error('Backup failed:', err);
             showToast(`Backup failed: ${err.message}`);
@@ -2629,7 +2872,7 @@ const dbFirestore = initializeFirestore(app, {
         const csv = [headers, ...rows].map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
         const blob = new Blob([csv], { type: 'text/csv' });
         downloadBlob(blob, `fuel-tracker-${scope}-${localToday()}.csv`);
-        showToast(`📄 Exported ${list.length} fuel ${list.length === 1 ? 'record' : 'records'} as CSV`);
+        showToast(`Exported ${list.length} fuel ${list.length === 1 ? 'record' : 'records'} as CSV`);
     }
 
     async function handleImport(e) {
@@ -2702,7 +2945,7 @@ const dbFirestore = initializeFirestore(app, {
             if (plan.entries.length) sync.commit({ set: plan.entries, revive: true });
             showLocalData();
             const next = currentUser && plan.purchases.length ? '. Open Items to sync them' : '';
-            showToast(`📤 Restored ${countText(plan)}${skipped}${next}`);
+            showToast(`Restored ${countText(plan)}${skipped}${next}`);
         } catch (err) {
             console.error('Restore stopped:', err);
             showLocalData();
@@ -2716,7 +2959,7 @@ const dbFirestore = initializeFirestore(app, {
             sync.commit({ del: entries.map(en => en.id) });
             render();
             resetForm();
-            showToast('🗑️ Fuel entries deleted');
+            showToast('Fuel entries deleted');
         });
     }
 

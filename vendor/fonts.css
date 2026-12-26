@@ -1,35 +1,33 @@
-/* DoodlePad fonts, kept here so they work offline (SIL Open Font License):
-   Patrick Hand for headings, Nunito for everything else, Fira Code for ids.
-   Nunito is one variable file for all weights. Its rupee sign comes from a
-   file of its own, because the latin set does not include it. */
+/* Milestone fonts, kept here so they work offline (SIL Open Font License):
+   Barlow, drawn after highway signs and number plates, and its condensed cut
+   for headings and large figures. It has no rupee sign, so that one character
+   comes from a small Nunito file. */
 
 @font-face {
-    font-family: 'Patrick Hand';
-    font-weight: 400;
+    font-family: 'Barlow';
+    font-weight: 400 599;
     font-display: swap;
-    src: url('patrick-hand.woff2') format('woff2');
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    src: url('barlow-500.woff2') format('woff2');
 }
 
 @font-face {
-    font-family: 'Nunito';
-    font-weight: 400 800;
+    font-family: 'Barlow';
+    font-weight: 600 800;
     font-display: swap;
-    src: url('nunito.woff2') format('woff2');
-    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+    src: url('barlow-700.woff2') format('woff2');
 }
 
 @font-face {
-    font-family: 'Nunito';
+    font-family: 'Barlow Condensed';
+    font-weight: 700;
+    font-display: swap;
+    src: url('barlow-condensed-700.woff2') format('woff2');
+}
+
+@font-face {
+    font-family: 'Rupee';
     font-weight: 400 800;
     font-display: swap;
     src: url('nunito-rupee.woff2') format('woff2');
     unicode-range: U+20B9;
-}
-
-@font-face {
-    font-family: 'Fira Code';
-    font-weight: 400;
-    font-display: swap;
-    src: url('fira-code.woff2') format('woff2');
 }
